@@ -1,7 +1,8 @@
 import { config } from 'dotenv';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { betterAuth } from 'better-auth';
-import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api';
 import { getMigrations } from 'better-auth/db/migration';
 import { twoFactor } from 'better-auth/plugins';
 import pg from 'pg';
@@ -23,23 +24,52 @@ export const demoEmail = 'alex@example.test';
 export const demoPassword = 'local-demo-linkup-2026';
 export const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
 export const appOrigin = new URL(appUrl).origin;
+function socialCredentials(id?: string, secret?: string) {
+  const clientId = id?.trim();
+  const clientSecret = secret?.trim();
+  return clientId && clientSecret ? { clientId,clientSecret,disableSignUp: true,disableIdTokenSignIn: true } : undefined;
+}
+const google = socialCredentials(process.env.GOOGLE_CLIENT_ID,process.env.GOOGLE_CLIENT_SECRET);
+const apple = appOrigin.startsWith('https:') ? socialCredentials(process.env.APPLE_CLIENT_ID,process.env.APPLE_CLIENT_SECRET) : undefined;
+export const loginProviders = [...(google ? ['google'] as const : []),...(apple ? ['apple'] as const : [])];
 const demoAccounts = new Set([demoEmail, 'maya@example.test', 'jordan@example.test', 'priya@example.test', 'daniel@example.test']);
 const emailList = (value?: string) => new Set(value?.split(',').map((email) => email.trim().toLowerCase()).filter(Boolean));
 const invited = emailList(process.env.BETA_INVITE_EMAILS);
 const moderators = emailList(process.env.MODERATOR_EMAILS);
+const platformAdmins = emailList(process.env.PLATFORM_ADMIN_EMAILS);
 const instructors = emailList(process.env.LEARNING_INSTRUCTOR_EMAILS);
-const sendAccountLink = createAccountMailer(production);
+export const sendAccountLink = createAccountMailer(production);
 export const emailEnabled = Boolean(sendAccountLink);
 export const inviteOnly = process.env.BETA_INVITE_ONLY === undefined ? production : process.env.BETA_INVITE_ONLY === 'true';
+export const adReviewRequired = process.env.AD_REVIEW_REQUIRED === undefined ? production : process.env.AD_REVIEW_REQUIRED === 'true';
 if (inviteOnly && !emailEnabled) throw new Error('Configure SMTP to verify each invitation email.');
 if (inviteOnly && !invited.size) throw new Error('Set BETA_INVITE_EMAILS for the invite-only beta.');
+
+export function registrationAddressError(email: string, allowDemo = demoMode) {
+  if (demoAccounts.has(email)) return allowDemo ? undefined : 'This email address is unavailable.';
+  if (inviteOnly && !invited.has(email)) {
+    return 'This beta is invite-only. Use the email address that was invited.';
+  }
+}
+
+export function registrationProof(key: unknown) {
+  return typeof key === 'string' && /^[a-f0-9]{64}$/.test(key) ? createHash('sha256').update(key).digest('hex') : undefined;
+}
 
 export function canUseAccount(user: { email: string; emailVerified: boolean }) {
   return (demoMode || !demoAccounts.has(user.email)) && (!emailEnabled || user.emailVerified);
 }
 
 export function isModerator(user: { email: string; emailVerified: boolean }) {
-  return (demoMode && user.email === 'maya@example.test') || (user.emailVerified && moderators.has(user.email.toLowerCase()));
+  return isPlatformAdmin(user) || (user.emailVerified && moderators.has(user.email.toLowerCase()));
+}
+
+export function isPlatformAdmin(user: { email: string; emailVerified: boolean }) {
+  return (demoMode && user.email === 'maya@example.test') || (user.emailVerified && platformAdmins.has(user.email.toLowerCase()));
+}
+
+export async function isAccountSuspended(id: string) {
+  return Boolean((await db.query('SELECT 1 FROM platform_suspensions WHERE member_id=$1', [id])).rowCount);
 }
 
 export function isLearningInstructor(user: { email: string; emailVerified: boolean }) {
@@ -53,26 +83,75 @@ export const auth = betterAuth({
   database: db,
   baseURL: appUrl,
   secret: secret ?? 'linkedup-local-development-secret-use-env-in-production',
+  trustedOrigins: apple ? ['https://appleid.apple.com'] : [],
+  socialProviders: { ...(google ? { google } : {}),...(apple ? { apple } : {}) },
+  account: { encryptOAuthTokens: true, accountLinking: { disableImplicitLinking: true, allowDifferentEmails: false } },
+  user: { additionalFields: {
+    onboardingStatus: { type: 'string', defaultValue: 'complete', input: false, returned: false },
+    registrationProof: { type: 'string', required: false, unique: true, input: false, returned: false }
+  } },
+  session: { additionalFields: {
+    staffFactorVerified: { type: 'boolean', defaultValue: false, input: false }
+  } },
   hooks: {
     before: createAuthMiddleware(async (context) => {
+      if (context.path === '/two-factor/disable' || context.path === '/two-factor/enable' ||
+        context.path === '/two-factor/get-totp-uri' || context.path === '/two-factor/generate-backup-codes') {
+        const session = await getSessionFromCtx(context, { disableCookieCache: true });
+        if (session && isModerator(session.user)) {
+          if (context.path === '/two-factor/disable') {
+            throw new APIError('FORBIDDEN', { message: 'Two-step verification is required for staff accounts.' });
+          }
+          if (session.user.twoFactorEnabled && !session.session.staffFactorVerified) {
+            throw new APIError('FORBIDDEN', { message: 'Sign in with two-step verification to manage your authenticator.' });
+          }
+        }
+      }
       if (context.path !== '/sign-up/email' && context.path !== '/sign-in/email') return;
       const email = typeof context.body?.email === 'string' ? context.body.email.trim().toLowerCase() : '';
       if (!demoMode && demoAccounts.has(email)) throw new APIError('FORBIDDEN', { message: 'This email address is unavailable.' });
-      if (context.path === '/sign-up/email' && inviteOnly && !invited.has(email) && !(demoMode && demoAccounts.has(email))) {
-        throw new APIError('FORBIDDEN', { message: 'This beta is invite-only. Use the email address that was invited.' });
-      }
+      const unavailable = context.path === '/sign-up/email' ? registrationAddressError(email) : undefined;
+      if (unavailable) throw new APIError('FORBIDDEN', { message: unavailable });
     })
+  },
+  databaseHooks: {
+    user: { create: { before: async (user, context) => {
+      if (context?.path === '/sign-up/email' && !(demoMode && demoAccounts.has(user.email))) {
+        return { data: { ...user, onboardingStatus: 'pending',
+          registrationProof: emailEnabled ? registrationProof(context.body?.registrationKey) : undefined } };
+      }
+    } } },
+    session: {
+      create: { before: async (session, context) => {
+        if (await isAccountSuspended(session.userId)) throw new APIError('FORBIDDEN', { message: 'This account is suspended.' });
+        if (loginProviders.length && (context?.path.startsWith('/callback') || context?.path==='/sign-in/social')) {
+          const { rows: [account] } = await db.query(`SELECT email,"emailVerified","twoFactorEnabled" FROM "user" WHERE id=$1`, [session.userId]);
+          if (account && (account.twoFactorEnabled || isModerator(account))) {
+            throw new APIError('FORBIDDEN', { message: 'Sign in with your Linkedup Pro password to use this account.' });
+          }
+        }
+        // Enrollment and sign-in issue a new session after a successful factor check.
+        return { data: { ...session,
+          staffFactorVerified: context?.path === '/two-factor/verify-totp' || context?.path === '/two-factor/verify-backup-code'
+        } };
+      } }
+    }
   },
   emailAndPassword: {
     enabled: true, minPasswordLength: 12, requireEmailVerification: emailEnabled,
     revokeSessionsOnPasswordReset: true,
     sendResetPassword: sendAccountLink ? async ({ user, url }) => {
-      if (!demoAccounts.has(user.email)) await sendAccountLink(user.email, 'Reset your Linkedup Pro password',
+      if (demoAccounts.has(user.email)) return;
+      const current = await db.query('SELECT 1 FROM "user" WHERE id=$1 AND email=$2', [user.id, user.email]);
+      if (current.rowCount) await sendAccountLink(user.email, 'Reset your Linkedup Pro password',
         'Use the link below to reset your Linkedup Pro password.', url);
     } : undefined
   },
   emailVerification: sendAccountLink ? {
     sendOnSignUp: true,
+    afterEmailVerification: async (user) => {
+      await db.query('UPDATE "user" SET "registrationProof"=NULL WHERE id=$1 AND "registrationProof" IS NOT NULL', [user.id]);
+    },
     sendVerificationEmail: async ({ user, url }) => {
       if (!demoAccounts.has(user.email)) await sendAccountLink(user.email, 'Verify your Linkedup Pro email',
         'Use the link below to verify your email and sign in to Linkedup Pro.', url);
@@ -383,6 +462,7 @@ export async function migrate() {
         published_at timestamptz
       );
       CREATE INDEX IF NOT EXISTS learning_courses_instructor ON learning_courses(instructor_id,id DESC);
+      ALTER TABLE learning_courses ADD COLUMN IF NOT EXISTS premium_only boolean NOT NULL DEFAULT false;
       CREATE TABLE IF NOT EXISTS learning_bookmarks (
         user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
         course_id integer NOT NULL REFERENCES learning_courses(id) ON DELETE CASCADE,
@@ -624,11 +704,178 @@ export async function migrate() {
       CREATE INDEX IF NOT EXISTS analytics_applications_date ON applications(job_id,created_at);
       CREATE INDEX IF NOT EXISTS analytics_campaign_leads_date ON ad_leads(campaign_id,consented_at);
       ALTER TABLE jobs ADD COLUMN IF NOT EXISTS required_skills text[] NOT NULL DEFAULT '{}';
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS publicly_listed boolean NOT NULL DEFAULT false;
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS publicly_listed boolean NOT NULL DEFAULT false;
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS public_profile boolean NOT NULL DEFAULT false;
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS public_sections text[] NOT NULL DEFAULT '{}';
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS public_slug text;
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS contact_email text NOT NULL DEFAULT '';
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS website text NOT NULL DEFAULT '';
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS career_status text NOT NULL DEFAULT '';
+      CREATE UNIQUE INDEX IF NOT EXISTS profile_public_slug ON profiles(public_slug) WHERE public_slug IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS member_onboarding (
+        user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+        details jsonb,
+        goal text CHECK (goal IN ('jobs','hiring','network','portfolio')),
+        professional_status text CHECK (professional_status IN ('employed','student','self-employed','between-jobs','starting-career')),
+        target_role text NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS profile_entries (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('experience','education','credential','volunteering','award','language','career-break','featured','translation')),
+        title text NOT NULL,
+        organization text NOT NULL DEFAULT '',
+        description text NOT NULL DEFAULT '',
+        start_month text,
+        end_month text,
+        current boolean NOT NULL DEFAULT false,
+        url text NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS profile_entries_by_member ON profile_entries(user_id,kind,id DESC);
+      CREATE TABLE IF NOT EXISTS profile_media (
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('photo','banner')),
+        content bytea NOT NULL,
+        content_type text NOT NULL CHECK (content_type IN ('image/jpeg','image/png','image/webp')),
+        PRIMARY KEY (user_id,kind)
+      );
+      CREATE TABLE IF NOT EXISTS profile_endorsements (
+        subject_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        endorser_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        skill text NOT NULL,
+        PRIMARY KEY (subject_id,skill,endorser_id),
+        CHECK (subject_id<>endorser_id)
+      );
+      CREATE TABLE IF NOT EXISTS profile_recommendations (
+        subject_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        author_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        body text NOT NULL,
+        visible boolean NOT NULL DEFAULT false,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (subject_id,author_id),
+        CHECK (subject_id<>author_id)
+      );
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience text NOT NULL DEFAULT 'members' CHECK (audience IN ('members','connections'));
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS edited_at timestamptz;
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS link_url text;
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS video_url text;
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS shared_job_id integer REFERENCES jobs(id) ON DELETE SET NULL;
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS celebration text;
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS mentioned_members text[] NOT NULL DEFAULT '{}';
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS mentioned_companies integer[] NOT NULL DEFAULT '{}';
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS post_id integer REFERENCES posts(id) ON DELETE SET NULL;
+      CREATE TABLE IF NOT EXISTS scheduled_feed_posts (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        publish_at timestamptz NOT NULL,
+        payload jsonb NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS scheduled_feed_posts_due ON scheduled_feed_posts(publish_at,id);
+      CREATE INDEX IF NOT EXISTS scheduled_feed_posts_owner ON scheduled_feed_posts(user_id,publish_at);
+      CREATE TABLE IF NOT EXISTS feed_attachments (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        post_id integer REFERENCES posts(id) ON DELETE CASCADE,
+        scheduled_id integer REFERENCES scheduled_feed_posts(id) ON DELETE CASCADE,
+        position integer NOT NULL CHECK (position BETWEEN 0 AND 4),
+        filename text NOT NULL,
+        content_type text NOT NULL,
+        alt text NOT NULL DEFAULT '',
+        content bytea NOT NULL,
+        CHECK (num_nonnulls(post_id,scheduled_id)=1),
+        UNIQUE (post_id,position),
+        UNIQUE (scheduled_id,position)
+      );
+      CREATE TABLE IF NOT EXISTS post_polls (
+        post_id integer PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+        question text NOT NULL,
+        options text[] NOT NULL CHECK (cardinality(options) BETWEEN 2 AND 4),
+        closes_at timestamptz NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS post_poll_votes (
+        post_id integer NOT NULL REFERENCES post_polls(post_id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        choice integer NOT NULL CHECK (choice BETWEEN 0 AND 3),
+        PRIMARY KEY (post_id,user_id)
+      );
+      CREATE INDEX IF NOT EXISTS guest_open_jobs ON jobs(created_at DESC,id DESC) WHERE publicly_listed AND NOT closed;
+      CREATE INDEX IF NOT EXISTS guest_company_jobs ON jobs(company_id,created_at DESC,id DESC) WHERE publicly_listed AND NOT closed;
+      CREATE INDEX IF NOT EXISTS guest_companies ON professional_companies(lower(name),id) WHERE publicly_listed;
       CREATE TABLE IF NOT EXISTS ai_daily_usage (
         user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
         day date NOT NULL,
         requests integer NOT NULL CHECK (requests>0),
         PRIMARY KEY(user_id,day)
+      );
+      CREATE TABLE IF NOT EXISTS billing_accounts (
+        id uuid PRIMARY KEY,
+        member_id text REFERENCES "user"(id) ON DELETE CASCADE,
+        company_id integer REFERENCES professional_companies(id) ON DELETE CASCADE,
+        live_mode boolean NOT NULL,
+        customer_id text,
+        subscription_id text,
+        price_id text,
+        status text,
+        period_end timestamptz,
+        cancel_at timestamptz,
+        CHECK (num_nonnulls(member_id,company_id)=1),
+        UNIQUE(member_id,live_mode),
+        UNIQUE(company_id,live_mode),
+        UNIQUE(customer_id,live_mode)
+      );
+      CREATE TABLE IF NOT EXISTS billing_checkouts (
+        id uuid PRIMARY KEY,
+        account_id uuid NOT NULL REFERENCES billing_accounts(id) ON DELETE CASCADE,
+        price_id text NOT NULL,
+        session_id text UNIQUE,
+        state text NOT NULL DEFAULT 'open' CHECK (state IN ('open','complete','expired')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL
+      );
+      ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS plan_id text;
+      ALTER TABLE billing_checkouts ADD COLUMN IF NOT EXISTS plan_id text;
+      CREATE UNIQUE INDEX IF NOT EXISTS billing_one_open_checkout ON billing_checkouts(account_id) WHERE state='open';
+      CREATE TABLE IF NOT EXISTS billing_webhook_events (
+        id text PRIMARY KEY,
+        account_id uuid NOT NULL REFERENCES billing_accounts(id) ON DELETE CASCADE,
+        received_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS daily_game_puzzles (
+        day date NOT NULL,
+        game text NOT NULL CHECK (game IN ('handoff-order','portfolio-mix')),
+        puzzle jsonb NOT NULL,
+        solution text[] NOT NULL,
+        PRIMARY KEY (day,game)
+      );
+      CREATE TABLE IF NOT EXISTS daily_game_rounds (
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        day date NOT NULL,
+        game text NOT NULL,
+        attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+        status text NOT NULL DEFAULT 'playing' CHECK (status IN ('playing','solved','failed')),
+        score integer NOT NULL DEFAULT 0 CHECK (score BETWEEN 0 AND 1000),
+        PRIMARY KEY (user_id,day,game),
+        FOREIGN KEY (day,game) REFERENCES daily_game_puzzles(day,game),
+        CHECK ((status='solved' AND attempts>0 AND score>0) OR (status='failed' AND attempts=5 AND score=0)
+          OR (status='playing' AND attempts<5 AND score=0))
+      );
+      CREATE INDEX IF NOT EXISTS daily_game_leaderboard ON daily_game_rounds(day,game,score DESC,user_id) WHERE status='solved';
+      CREATE INDEX IF NOT EXISTS daily_game_user_history ON daily_game_rounds(user_id,game,day DESC) WHERE status<>'playing';
+      CREATE TABLE IF NOT EXISTS daily_game_attempts (
+        user_id text NOT NULL,
+        day date NOT NULL,
+        game text NOT NULL,
+        number integer NOT NULL CHECK (number BETWEEN 1 AND 5),
+        request_id uuid NOT NULL,
+        guess text[] NOT NULL,
+        feedback jsonb NOT NULL,
+        PRIMARY KEY (user_id,day,game,number),
+        UNIQUE (user_id,day,game,request_id),
+        FOREIGN KEY (user_id,day,game) REFERENCES daily_game_rounds(user_id,day,game) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS daily_game_preferences (
+        user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+        share_scores boolean NOT NULL DEFAULT false
       );
       CREATE TABLE IF NOT EXISTS post_reviews (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -644,6 +891,189 @@ export async function migrate() {
       CREATE INDEX IF NOT EXISTS comments_post ON comments (post_id, id);
       CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id DESC);
       CREATE INDEX IF NOT EXISTS messages_participants ON messages (sender, recipient, id DESC);
+      CREATE TABLE IF NOT EXISTS inbox_threads (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        title text NOT NULL DEFAULT '',
+        direct_first text REFERENCES "user"(id) ON DELETE CASCADE,
+        direct_second text REFERENCES "user"(id) ON DELETE CASCADE,
+        request_sender text REFERENCES "user"(id) ON DELETE SET NULL,
+        request_status text NOT NULL DEFAULT 'accepted' CHECK (request_status IN ('pending','accepted','declined')),
+        request_kind text NOT NULL DEFAULT 'connection' CHECK (request_kind IN ('connection','inmail','hiring')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        CHECK ((direct_first IS NULL AND direct_second IS NULL) OR (direct_first IS NOT NULL AND direct_second IS NOT NULL AND direct_first<>direct_second)),
+        UNIQUE(direct_first,direct_second)
+      );
+      CREATE TABLE IF NOT EXISTS inbox_members (
+        thread_id integer NOT NULL REFERENCES inbox_threads(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        read_through integer NOT NULL DEFAULT 0,
+        archived boolean NOT NULL DEFAULT false,
+        muted boolean NOT NULL DEFAULT false,
+        typing_until timestamptz,
+        PRIMARY KEY(thread_id,user_id)
+      );
+      CREATE INDEX IF NOT EXISTS inbox_members_user ON inbox_members(user_id,thread_id);
+      ALTER TABLE inbox_threads ADD COLUMN IF NOT EXISTS hiring_application_id integer REFERENCES applications(id) ON DELETE SET NULL;
+      ALTER TABLE messages ALTER COLUMN recipient DROP NOT NULL;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS thread_id integer REFERENCES inbox_threads(id) ON DELETE CASCADE;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at timestamptz;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded boolean NOT NULL DEFAULT false;
+      CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id,id DESC);
+      CREATE TABLE IF NOT EXISTS message_files (
+        message_id integer PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        filename text NOT NULL,
+        mime text NOT NULL,
+        content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 5242880)
+      );
+      CREATE TABLE IF NOT EXISTS message_reactions (
+        message_id integer REFERENCES messages(id) ON DELETE CASCADE,
+        user_id text REFERENCES "user"(id) ON DELETE CASCADE,
+        emoji text NOT NULL,
+        PRIMARY KEY(message_id,user_id)
+      );
+      CREATE TABLE IF NOT EXISTS message_reports (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        message_id integer REFERENCES messages(id) ON DELETE SET NULL,
+        reporter_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        sender_name text NOT NULL,
+        excerpt text NOT NULL,
+        filename text,
+        reason text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        reviewed_at timestamptz,
+        UNIQUE(message_id,reporter_id)
+      );
+      CREATE TABLE IF NOT EXISTS inmail_usage (
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        month date NOT NULL,
+        used integer NOT NULL DEFAULT 0,
+        PRIMARY KEY(user_id,month)
+      );
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS inbox_thread_id integer REFERENCES inbox_threads(id) ON DELETE CASCADE;
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS inbox_message_id integer REFERENCES messages(id) ON DELETE SET NULL;
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS job_id integer REFERENCES jobs(id) ON DELETE CASCADE;
+
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS screening_questions text[] NOT NULL DEFAULT '{}';
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS apply_url text;
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS experience_level text;
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_min integer;
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_currency text;
+      ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS job_id integer REFERENCES jobs(id) ON DELETE SET NULL;
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='ad_campaigns'::regclass AND conname='ad_campaigns_supported_objective') THEN
+          ALTER TABLE ad_campaigns DROP CONSTRAINT IF EXISTS ad_campaigns_objective_check;
+          ALTER TABLE ad_campaigns ADD CONSTRAINT ad_campaigns_supported_objective
+            CHECK (objective IN ('company','website','lead','job'));
+        END IF;
+      END $$;
+      ALTER TABLE applications ADD COLUMN IF NOT EXISTS screening_answers jsonb NOT NULL DEFAULT '[]';
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS discoverable_for_hiring boolean NOT NULL DEFAULT false;
+      CREATE TABLE IF NOT EXISTS hiring_candidate_notes (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        application_id integer NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+        author_id text REFERENCES "user"(id) ON DELETE SET NULL,
+        body text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS hiring_notes_application ON hiring_candidate_notes(application_id,id DESC);
+      CREATE TABLE IF NOT EXISTS hiring_talent (
+        job_id integer NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        member_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        added_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY(job_id,member_id)
+      );
+      CREATE TABLE IF NOT EXISTS job_alerts (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        keyword text NOT NULL DEFAULT '',
+        location text NOT NULL DEFAULT '',
+        work_mode text NOT NULL DEFAULT '',
+        employment_type text NOT NULL DEFAULT '',
+        company_id integer REFERENCES professional_companies(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS job_alerts_by_member ON job_alerts(user_id,id);
+      CREATE TABLE IF NOT EXISTS platform_suspensions (
+        member_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+        moderator_id text REFERENCES "user"(id) ON DELETE SET NULL,
+        reason text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS moderation_hidden_at timestamptz;
+      ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS review_status text NOT NULL DEFAULT 'approved'
+        CHECK (review_status IN ('pending','approved','rejected'));
+      ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS review_reason text;
+      CREATE TABLE IF NOT EXISTS platform_reports (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        reporter_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('member','job','campaign')),
+        target_id text NOT NULL,
+        reason text NOT NULL,
+        detail text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        reviewed_at timestamptz,
+        reviewed_by text REFERENCES "user"(id) ON DELETE SET NULL,
+        UNIQUE(reporter_id,kind,target_id)
+      );
+      CREATE INDEX IF NOT EXISTS platform_reports_open ON platform_reports(id DESC) WHERE reviewed_at IS NULL;
+      CREATE TABLE IF NOT EXISTS platform_audit (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        actor_id text REFERENCES "user"(id) ON DELETE SET NULL,
+        action text NOT NULL,
+        target_type text NOT NULL,
+        target_id text NOT NULL,
+        reason text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS connected_integrations (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        owner_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        company_id integer REFERENCES professional_companies(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK(kind IN ('ats','crm')),
+        name text NOT NULL,
+        token_hash text NOT NULL UNIQUE,
+        token_hint text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        last_used_at timestamptz,
+        revoked_at timestamptz,
+        CHECK ((kind='ats')=(company_id IS NOT NULL))
+      );
+      CREATE INDEX IF NOT EXISTS integrations_owner ON connected_integrations(owner_id,id DESC);
+      ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS payment_required boolean NOT NULL DEFAULT false;
+      CREATE TABLE IF NOT EXISTS ad_payments (
+        id uuid PRIMARY KEY,
+        campaign_id integer NOT NULL REFERENCES ad_campaigns(id) ON DELETE CASCADE,
+        price_id text NOT NULL,
+        quantity integer NOT NULL CHECK(quantity BETWEEN 1 AND 1000),
+        amount integer NOT NULL CHECK(amount>0),
+        currency text NOT NULL,
+        live boolean NOT NULL,
+        session_id text UNIQUE,
+        payment_intent text UNIQUE,
+        state text NOT NULL DEFAULT 'open' CHECK(state IN ('open','paid','expired','refunded')),
+        expires_at timestamptz NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        paid_at timestamptz
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS ad_active_payment ON ad_payments(campaign_id,live)
+        WHERE state IN ('open','paid');
+      CREATE TABLE IF NOT EXISTS company_verifications (
+        company_id integer PRIMARY KEY REFERENCES professional_companies(id) ON DELETE CASCADE,
+        website text NOT NULL,
+        domain text NOT NULL,
+        challenge text NOT NULL,
+        expires_at timestamptz NOT NULL,
+        verified_at timestamptz
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS verified_organization_domain ON company_verifications(domain) WHERE verified_at IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS account_deletion_requests (
+        member_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+        token_hash text NOT NULL,
+        expires_at timestamptz NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS application_timeline ON application_events (application_id, id DESC);
     `);
   } finally {

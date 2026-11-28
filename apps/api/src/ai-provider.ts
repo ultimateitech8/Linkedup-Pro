@@ -1,13 +1,12 @@
 import { BadGatewayException, HttpException, HttpStatus, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { z } from 'zod';
 import { db } from './database.js';
+import { memberAccess } from './entitlements.js';
 
 const key = process.env.OPENAI_API_KEY?.trim();
 const model = process.env.OPENAI_MODEL?.trim() || 'gpt-5.4-mini';
 const officialEndpoint = 'https://api.openai.com/v1/responses';
 const dayUtc = "(now() AT TIME ZONE 'UTC')::date";
-const configuredLimit = Number(process.env.AI_DAILY_LIMIT || 12);
-const dailyLimit = Number.isInteger(configuredLimit) && configuredLimit > 0 && configuredLimit <= 2147483647 ? configuredLimit : 12;
 
 function endpoint() {
   const testUrl = process.env.NODE_ENV === 'production' ? undefined : process.env.OPENAI_TEST_BASE_URL;
@@ -26,12 +25,14 @@ const responsesEndpoint = endpoint();
 export const aiConfigured = Boolean(key && responsesEndpoint);
 
 export async function aiAvailability(member: string) {
-  if (!key || !responsesEndpoint) return { available: false, remaining: 0, dailyLimit };
+  const { aiDailyLimit: dailyLimit, planId } = await memberAccess(member);
+  if (!key || !responsesEndpoint) return { available: false, remaining: 0, dailyLimit, planId };
   const { rows: [row] } = await db.query<{ requests: number }>(`SELECT requests FROM ai_daily_usage WHERE user_id=$1 AND day=${dayUtc}`, [member]);
-  return { available: true, remaining: Math.max(0, dailyLimit - (row?.requests ?? 0)), dailyLimit };
+  return { available: true, remaining: Math.max(0, dailyLimit - (row?.requests ?? 0)), dailyLimit, planId };
 }
 
 async function reserveRequest(member: string) {
+  const { aiDailyLimit: dailyLimit } = await memberAccess(member);
   const { rows: [row] } = await db.query<{ requests: number }>(`INSERT INTO ai_daily_usage(user_id,day,requests) VALUES($1,${dayUtc},1)
     ON CONFLICT(user_id,day) DO UPDATE SET requests=ai_daily_usage.requests+1 WHERE ai_daily_usage.requests<$2 RETURNING requests`,
   [member, dailyLimit]);

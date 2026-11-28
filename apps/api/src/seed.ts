@@ -169,6 +169,16 @@ export async function seed() {
     if (jobSkillsMarker.rowCount) await client.query(`UPDATE jobs SET required_skills=ARRAY['Product design','User research','Design systems']
       WHERE id=(SELECT id FROM jobs WHERE owner_id=$1 AND company='Forma' AND title='Senior Product Designer' ORDER BY id LIMIT 1)
         AND cardinality(required_skills)=0`, [jordan]);
+    const guestMarker = await client.query('INSERT INTO demo_seed VALUES (9) ON CONFLICT DO NOTHING RETURNING id');
+    if (guestMarker.rowCount) {
+      await client.query(`UPDATE professional_companies SET publicly_listed=true
+        WHERE (owner_id,name) IN (($1,'Forma'),($2,'Studio North'),($3,'Fieldwork'))`, [jordan, maya, daniel]);
+      await client.query(`UPDATE jobs SET publicly_listed=true WHERE id IN (
+        SELECT min(id) FROM jobs
+        WHERE (owner_id,company,title) IN (($1,'Forma','Senior Product Designer'),($2,'Studio North','UX Researcher'),($3,'Fieldwork','Brand Designer'))
+        GROUP BY owner_id,company,title
+      )`, [jordan, maya, daniel]);
+    }
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

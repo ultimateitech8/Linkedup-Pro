@@ -8,11 +8,14 @@ import { z } from 'zod';
 import { currentUser, MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { aiConfigured } from './ai-provider.js';
 import { managesCompany, managesJob } from './company-access.js';
-import { appOrigin, auth, db, demoEmail, demoMode, demoPassword, emailEnabled, inviteOnly, isLearningInstructor, isModerator } from './database.js';
+import { appOrigin, auth, db, demoEmail, demoMode, demoPassword, emailEnabled, inviteOnly, isLearningInstructor, isModerator, isPlatformAdmin, loginProviders } from './database.js';
 import { jobFields, jobVisibility } from './jobs-query.js';
-import { jobEmploymentTypes, jobWorkModes, listedSkills } from './job-skills.js';
+import { listedSkills } from './job-skills.js';
+import { applicationAnswers, applicationStages, jobListingInput, matchingJobAlerts, moveApplication } from './hiring.js';
 import { loadModeration, reportPost, reviewPost } from './moderation.js';
+import { platformStaff } from './platform-admin.js';
 import { listDashboardPosts, postAccess } from './posts.js';
+import { publicProfileSections } from './profile-details.js';
 import { notifyMember } from './realtime.js';
 import { resumeDisposition, resumeMaxBytes, type ResumeUpload, validateResume } from './resume.js';
 
@@ -20,15 +23,8 @@ const text = (length: number) => z.string().trim().min(1).max(length);
 const optionalText = (length: number) => z.string().trim().max(length).default('');
 const personId = text(128);
 const optionalUrl = z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(2048)]).default('');
-const outcomes = z.enum(['In review', 'Interview', 'Offer', 'Not selected']);
 const reasons = z.enum(['Spam', 'Harassment', 'Fraud or impersonation', 'Inappropriate content', 'Other']);
 const publicPerson = 'u.id, u.name, u.image, COALESCE(p.headline, \'\') AS headline, COALESCE(p.location, \'\') AS location';
-
-async function requireModerator(request: Request) {
-  const user = await requireUser(request);
-  if (!isModerator(user)) throw new ForbiddenException('Moderator access is required.');
-  return user;
-}
 
 @Controller('api')
 export class PlatformController {
@@ -55,11 +51,14 @@ export class PlatformController {
   @Get('dashboard')
   async dashboard(@Req() request: Request) {
     const user = await currentUser(request);
-    if (!user) return { demoMode, emailEnabled, inviteOnly, me: null };
+    if (!user) return { demoMode, emailEnabled, inviteOnly, loginProviders, me: null };
 
     const [profile, posts, people, jobs, projects, applications, notifications, messages, pendingProjects, hiring] = await Promise.all([
       db.query(
-        `SELECT ${publicPerson}, COALESCE(about,'') AS about, COALESCE(skills,'{}') AS skills,
+        `SELECT ${publicPerson}, COALESCE(about,'') AS about, COALESCE(skills,'{}') AS skills,u."onboardingStatus",
+          COALESCE(p.public_profile,false) AS "publicProfile",COALESCE(p.public_sections,'{}') AS "publicSections",p.public_slug AS "publicSlug",
+          COALESCE(p.discoverable_for_hiring,false) AS "discoverableForHiring",
+          EXISTS(SELECT 1 FROM profile_media m WHERE m.user_id=u.id AND m.kind='banner') AS "hasBanner",
           (SELECT count(*)::int FROM connections WHERE accepted AND (sender=u.id OR recipient=u.id)) AS connections
          FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.id=$1`, [user.id]
       ),
@@ -82,7 +81,7 @@ export class PlatformController {
       db.query(
         `SELECT a.id, a.job_id AS "jobId",j.title,
           COALESCE((SELECT name FROM professional_companies c WHERE c.id=j.company_id),j.company) AS company,
-          a.resume_url AS "resumeUrl", resume.filename AS "resumeFileName",
+          a.resume_url AS "resumeUrl", resume.filename AS "resumeFileName",a.screening_answers AS "screeningAnswers",
           COALESCE((SELECT json_agg(json_build_object('status',e.status,'createdAt',e.created_at) ORDER BY e.id DESC)
             FROM application_events e WHERE e.application_id=a.id),'[]') AS timeline
          FROM applications a JOIN jobs j ON j.id=a.job_id LEFT JOIN application_resumes resume ON resume.application_id=a.id
@@ -90,19 +89,20 @@ export class PlatformController {
       ),
       db.query(
         `SELECT id,message,category,seen,created_at AS "createdAt",publication_article_id AS "articleId",company_id AS "companyId",
-          service_request_id AS "serviceRequestId"
+          service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId"
          FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 30`, [user.id]
       ),
       db.query(
-        'SELECT id,sender,recipient,body,created_at AS "createdAt" FROM messages WHERE sender=$1 OR recipient=$1 ORDER BY id DESC LIMIT 300', [user.id]
+        'SELECT id,sender,recipient,body,created_at AS "createdAt" FROM messages WHERE recipient IS NOT NULL AND deleted_at IS NULL AND (sender=$1 OR recipient=$1) ORDER BY id DESC LIMIT 300', [user.id]
       ),
       db.query(
         `SELECT pr.id,pr.title,pr.contribution,pr.url,u.name AS owner FROM projects pr JOIN "user" u ON u.id=pr.owner_id
          WHERE pr.verifier_id=$1 AND pr.verified_at IS NULL ORDER BY pr.id DESC`, [user.id]
       ),
       db.query(
-        `SELECT a.id,a.job_id AS "jobId",u.name AS applicant,a.note,a.resume_url AS "resumeUrl", resume.filename AS "resumeFileName",
-          (SELECT e.status FROM application_events e WHERE e.application_id=a.id ORDER BY e.id DESC LIMIT 1) AS status,
+        `SELECT a.id,a.job_id AS "jobId",u.id AS "applicantId",u.name AS applicant,a.note,
+          a.resume_url AS "resumeUrl", resume.filename AS "resumeFileName",a.screening_answers AS "screeningAnswers",
+          COALESCE((SELECT e.status FROM application_events e WHERE e.application_id=a.id ORDER BY e.id DESC LIMIT 1),'Submitted') AS status,
           CASE WHEN pr.id IS NOT NULL THEN json_build_object('title',pr.title,'contribution',pr.contribution,'url',pr.url,'verified',pr.verified_at IS NOT NULL) END AS project
          FROM applications a JOIN jobs j ON j.id=a.job_id JOIN "user" u ON u.id=a.user_id
          LEFT JOIN projects pr ON pr.id=a.project_id LEFT JOIN application_resumes resume ON resume.application_id=a.id
@@ -110,9 +110,9 @@ export class PlatformController {
       )
     ]);
     return {
-      demoMode, emailEnabled, inviteOnly,
+      demoMode, emailEnabled, inviteOnly, loginProviders,
       me: { ...profile.rows[0], email: user.email, aiAvailable: aiConfigured, isModerator: isModerator(user),
-        isLearningInstructor: isLearningInstructor(user), twoFactorEnabled: user.twoFactorEnabled ?? false },
+        isLearningInstructor: isLearningInstructor(user), isPlatformAdmin: isPlatformAdmin(user), twoFactorEnabled: user.twoFactorEnabled ?? false },
       posts: posts.rows, people: people.rows, jobs: jobs.rows, projects: projects.rows,
       applications: applications.rows, notifications: notifications.rows, messages: messages.rows,
       pendingProjects: pendingProjects.rows, hiring: hiring.rows
@@ -123,7 +123,8 @@ export class PlatformController {
   async profile(@Req() request: Request, @Body() body: unknown) {
     const user = await requireUser(request);
     const fields = read(z.object({ name: text(100), headline: optionalText(140), location: optionalText(100),
-      about: optionalText(2000), skills: z.array(text(50)).max(20).default([]) }), body);
+      about: optionalText(2000), skills: z.array(text(50)).max(20).default([]).transform((skills) =>
+        [...new Map(skills.map((skill) => [skill.toLowerCase(), skill])).values()]) }), body);
     const client = await db.connect();
     try {
       await client.query('BEGIN');
@@ -134,6 +135,8 @@ export class PlatformController {
            about=EXCLUDED.about, skills=EXCLUDED.skills`,
         [user.id, fields.headline, fields.location, fields.about, fields.skills]
       );
+      await client.query(`DELETE FROM profile_endorsements WHERE subject_id=$1 AND NOT EXISTS(
+        SELECT 1 FROM unnest($2::text[]) item WHERE lower(item)=profile_endorsements.skill)`, [user.id,fields.skills]);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
@@ -141,6 +144,19 @@ export class PlatformController {
     } finally {
       client.release();
     }
+    return { ok: true };
+  }
+
+  @Patch('profile/visibility')
+  async profileVisibility(@Req() request: Request, @Body() body: unknown) {
+    const user = await requireUser(request);
+    const fields = read(z.object({
+      publicProfile: z.boolean(),
+      publicSections: z.array(z.enum(publicProfileSections)).max(publicProfileSections.length)
+    }), body);
+    await db.query(`INSERT INTO profiles(user_id,public_profile,public_sections) VALUES($1,$2,$3)
+      ON CONFLICT(user_id) DO UPDATE SET public_profile=EXCLUDED.public_profile,public_sections=EXCLUDED.public_sections`,
+    [user.id, fields.publicProfile, [...new Set(fields.publicSections)]]);
     return { ok: true };
   }
 
@@ -164,14 +180,6 @@ export class PlatformController {
        FROM projects pr LEFT JOIN "user" v ON v.id=pr.verifier_id
        WHERE pr.owner_id=$1 AND pr.is_public ORDER BY pr.id DESC LIMIT 50`, [id]
     )).rows;
-  }
-
-  @Post('posts')
-  async post(@Req() request: Request, @Body() body: unknown) {
-    const user = await requireUser(request);
-    const fields = read(z.object({ body: text(3000) }), body);
-    await db.query('INSERT INTO posts(author_id, body) VALUES ($1,$2)', [user.id, fields.body]);
-    return { ok: true };
   }
 
   @Delete('posts/:id')
@@ -213,13 +221,13 @@ export class PlatformController {
 
   @Get('moderation')
   async moderation(@Req() request: Request) {
-    await requireModerator(request);
+    await platformStaff(request);
     return loadModeration();
   }
 
   @Post('moderation/posts/:id')
   async moderationAction(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
-    const user = await requireModerator(request);
+    const user = await platformStaff(request);
     const { action } = read(z.object({ action: z.enum(['dismiss', 'hide', 'restore']) }), body);
     await reviewPost(read(positiveId, id), user.id, action);
     return { ok: true };
@@ -287,20 +295,24 @@ export class PlatformController {
   @Post('jobs')
   async job(@Req() request: Request, @Body() body: unknown) {
     const user = await requireUser(request);
-    const fields = read(z.object({ title: text(120), company: optionalText(100), companyId: positiveId.optional(),
-      location: text(120), workMode: jobWorkModes, employmentType: jobEmploymentTypes, salary: text(80), description: text(4000),
-      responseDate: z.iso.date(), requiredSkills: listedSkills.default([])
-    }).refine((item) => Boolean(item.companyId || item.company), 'Enter a company name.'), body);
-    const result = await db.query(
-      `INSERT INTO jobs(owner_id,title,company,location,work_mode,employment_type,salary,description,response_date,company_id,required_skills)
-       SELECT $1,$2,COALESCE(company.name,$3),$4,$5,$6,$7,$8,$9,$10,$11
-       FROM (VALUES (1)) AS job_row(value) LEFT JOIN professional_companies company ON company.id=$10
-       WHERE $10 IS NULL OR ${managesCompany('$10', '$1')}`,
+    const fields = read(jobListingInput.refine((item) => Boolean(item.companyId || item.company), 'Enter a company name.'), body);
+    const result = await db.query<{ id: number; recipients: string[] }>(
+      `WITH published AS (
+        INSERT INTO jobs(owner_id,title,company,location,work_mode,employment_type,salary,description,response_date,company_id,
+          required_skills,publicly_listed,screening_questions,apply_url,experience_level,salary_min,salary_currency)
+        SELECT $1,$2,COALESCE(company.name,$3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
+        FROM (VALUES (1)) AS job_row(value) LEFT JOIN professional_companies company ON company.id=$10
+        WHERE $10 IS NULL OR ${managesCompany('$10', '$1')} RETURNING *
+      ), notices AS (
+        INSERT INTO notifications(user_id,message,category,job_id) ${matchingJobAlerts} RETURNING user_id
+      ) SELECT id,ARRAY(SELECT DISTINCT user_id FROM notices) AS recipients FROM published`,
       [user.id,fields.title,fields.company,fields.location,fields.workMode,fields.employmentType,fields.salary,
-        fields.description,fields.responseDate,fields.companyId ?? null,fields.requiredSkills]
+        fields.description,fields.responseDate,fields.companyId ?? null,fields.requiredSkills,fields.publiclyListed,
+        fields.screeningQuestions,fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null]
     );
     if (!result.rowCount) throw new ForbiddenException('Company admin access is required to post this job.');
-    return { ok: true };
+    result.rows[0].recipients.forEach(notifyMember);
+    return { ok: true, id: result.rows[0].id };
   }
 
   @Get('jobs/:id')
@@ -323,12 +335,22 @@ export class PlatformController {
     return { ok: true };
   }
 
+  @Patch('jobs/:id/visibility')
+  async jobVisibility(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const user = await requireUser(request);
+    const { publiclyListed } = read(z.object({ publiclyListed: z.boolean() }), body);
+    const { rowCount } = await db.query(`UPDATE jobs j SET publicly_listed=$3 WHERE j.id=$2 AND ${managesJob('$1')}`,
+      [user.id, read(positiveId, id), publiclyListed]);
+    if (!rowCount) throw new NotFoundException('This job is unavailable for editing.');
+    return { ok: true };
+  }
+
   @Post('jobs/:id/save')
   async saveJob(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
     const { active } = read(z.object({ active: z.boolean() }), body);
     await db.query(active
-      ? 'INSERT INTO saved_jobs(job_id,user_id) SELECT id,$2 FROM jobs WHERE id=$1 AND NOT closed ON CONFLICT DO NOTHING'
+      ? 'INSERT INTO saved_jobs(job_id,user_id) SELECT id,$2 FROM jobs WHERE id=$1 AND NOT closed AND moderation_hidden_at IS NULL ON CONFLICT DO NOTHING'
       : 'DELETE FROM saved_jobs WHERE job_id=$1 AND user_id=$2', [read(positiveId,id),user.id]);
     return { ok: true };
   }
@@ -336,13 +358,14 @@ export class PlatformController {
   @Post('jobs/:id/apply')
   @UseGuards(MemberUploadGuard)
   @UseInterceptors(FileInterceptor('resume', {
-    limits: { fileSize: resumeMaxBytes + 1, fieldSize: 8192, fields: 3, parts: 6, files: 1 }
+    limits: { fileSize: resumeMaxBytes + 1, fieldSize: 32768, fields: 4, parts: 7, files: 1 }
   }))
   async apply(@Req() request: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFile() file?: ResumeUpload) {
     const user = await requireUser(request);
     const jobId = read(positiveId,id);
     const fields = read(z.object({
-      note: optionalText(2000), projectId: z.preprocess((id) => id === '' ? undefined : id, positiveId.nullish()), resumeUrl: optionalUrl
+      note: optionalText(2000), projectId: z.preprocess((id) => id === '' ? undefined : id, positiveId.nullish()),
+      resumeUrl: optionalUrl, screeningAnswers: z.unknown().optional()
     }), body ?? {});
     if (file && fields.resumeUrl) throw new BadRequestException('Choose a PDF or a résumé link.');
     const resume = file ? validateResume(file) : null;
@@ -350,17 +373,19 @@ export class PlatformController {
     try {
       await client.query('BEGIN');
       const job = (await client.query(
-        `SELECT j.owner_id,j.company_id,j.closed,j.title,${managesJob('$2')} AS "canManage"
+        `SELECT j.owner_id,j.company_id,j.closed,j.moderation_hidden_at,j.title,j.screening_questions,j.apply_url,${managesJob('$2')} AS "canManage"
          FROM jobs j WHERE j.id=$1 FOR UPDATE`, [jobId, user.id]
       )).rows[0];
-      if (!job || job.closed) throw new NotFoundException('Applications for this job are closed.');
+      if (!job || job.closed || job.moderation_hidden_at) throw new NotFoundException('Applications for this job are closed.');
       if (job.canManage) throw new BadRequestException('You manage this job listing.');
+      if (job.apply_url) throw new BadRequestException('Apply on the employer’s website.');
+      const answers = applicationAnswers(fields.screeningAnswers,job.screening_questions);
       if (fields.projectId && !(await client.query('SELECT 1 FROM projects WHERE id=$1 AND owner_id=$2', [fields.projectId,user.id])).rowCount) {
         throw new BadRequestException('Choose a project from your profile.');
       }
       const inserted = await client.query(
-        'INSERT INTO applications(job_id,user_id,project_id,note,resume_url) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id',
-        [jobId,user.id,fields.projectId ?? null,fields.note,fields.resumeUrl || null]
+        'INSERT INTO applications(job_id,user_id,project_id,note,resume_url,screening_answers) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id',
+        [jobId,user.id,fields.projectId ?? null,fields.note,fields.resumeUrl || null,JSON.stringify(answers)]
       );
       if (!inserted.rowCount) throw new ConflictException('You already applied for this job.');
       if (resume) await client.query('INSERT INTO application_resumes(application_id,filename,content) VALUES($1,$2,$3)',
@@ -413,46 +438,8 @@ export class PlatformController {
   @Patch('applications/:id')
   async applicationStatus(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
-    const { status } = read(z.object({ status: outcomes }), body);
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
-      const application = (await client.query(
-        `SELECT a.user_id,j.title,j.closed FROM applications a JOIN jobs j ON j.id=a.job_id
-         WHERE a.id=$1 AND ${managesJob('$2')} FOR UPDATE OF j`, [read(positiveId,id),user.id]
-      )).rows[0];
-      if (!application || application.closed) throw new NotFoundException('This application is unavailable.');
-      const last = (await client.query('SELECT status FROM application_events WHERE application_id=$1 ORDER BY id DESC LIMIT 1', [id])).rows[0];
-      if (last?.status !== status) {
-        await client.query('INSERT INTO application_events(application_id,status) VALUES($1,$2)', [id,status]);
-        await client.query("INSERT INTO notifications(user_id,message,category) VALUES($1,$2,'Jobs')",
-          [application.user_id,`${application.title}: ${status}.`]);
-      }
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-    return { ok: true };
-  }
-
-  @Post('messages/:recipient')
-  async message(@Req() request: Request, @Param('recipient') recipient: string, @Body() body: unknown) {
-    const user = await requireUser(request);
-    const fields = read(z.object({ body: text(3000) }), body);
-    const result = await db.query<{ user_id: string }>(
-      `WITH sent AS (
-        INSERT INTO messages(sender,recipient,body)
-        SELECT $1,$2,$3 FROM connections
-        WHERE accepted AND ((sender=$1 AND recipient=$2) OR (sender=$2 AND recipient=$1))
-        RETURNING recipient
-      ) INSERT INTO notifications(user_id,message,category) SELECT recipient,$4,'Messages' FROM sent RETURNING user_id`,
-      [user.id,read(personId,recipient),fields.body,`${user.name} sent you a message.`]
-    );
-    if (!result.rowCount) throw new ForbiddenException('Connect with this member before sending a message.');
-    notifyMember(result.rows[0].user_id);
+    const { status } = read(z.object({ status: applicationStages }), body);
+    await moveApplication(user.id,read(positiveId,id),status);
     return { ok: true };
   }
 

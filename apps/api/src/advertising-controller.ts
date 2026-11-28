@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, StreamableFile,
+  BadRequestException, Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Query, Req, Res, StreamableFile,
   UploadedFile, UseGuards, UseInterceptors
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -7,11 +7,14 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import {
-  adCampaignImage, adCampaignLeads, adCampaignReport, adSourcePosts, advertisingWorkspace,
+  adCampaignImage, adCampaignLeads, adCampaignReport, adSourceJobs, adSourcePosts, advertisingWorkspace,
   campaignAction, campaignInput, changeAdCampaign, deleteAdDraft, saveAdCampaign
 } from './advertising.js';
 import { claimFeedAd, clickFeedAd, deliveredAdImage, submitAdLead } from './ad-delivery.js';
 import { coverMaxBytes, validateCover, type Cover, type CoverUpload } from './publication-cover.js';
+import { db } from './database.js';
+import { reportFields, reportToPlatform } from './platform-admin.js';
+import { startAdCheckout } from './ad-billing.js';
 
 const creativeUpload = FileInterceptor('image', { limits: { fileSize: coverMaxBytes + 1, fieldSize: 24000, fields: 1, files: 1, parts: 3 } });
 const uuid = z.uuid();
@@ -40,6 +43,11 @@ export class AdvertisingController {
   @Get('companies/:id/posts')
   async posts(@Req() request: Request, @Param('id') id: string) {
     return adSourcePosts((await requireUser(request)).id, read(positiveId, id));
+  }
+
+  @Get('companies/:id/jobs')
+  async jobs(@Req() request: Request, @Param('id') id: string) {
+    return adSourceJobs((await requireUser(request)).id,read(positiveId,id));
   }
 
   @Post('campaigns')
@@ -76,6 +84,11 @@ export class AdvertisingController {
     return changeAdCampaign((await requireUser(request)).id, read(positiveId, id), read(campaignAction, action));
   }
 
+  @Post('campaigns/:id/checkout')
+  async checkout(@Req() request: Request, @Param('id') id: string) {
+    return startAdCheckout((await requireUser(request)).id,read(positiveId,id));
+  }
+
   @Delete('campaigns/:id')
   async discard(@Req() request: Request, @Param('id') id: string) {
     return deleteAdDraft((await requireUser(request)).id, read(positiveId, id));
@@ -84,6 +97,15 @@ export class AdvertisingController {
   @Post('feed/claim')
   async claim(@Req() request: Request) {
     return claimFeedAd((await requireUser(request)).id);
+  }
+
+  @Post('deliveries/:id/report')
+  async reportDelivery(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const member = await requireUser(request);
+    const { rows: [delivery] } = await db.query<{ target: string }>(
+      'SELECT campaign_id::text AS target FROM ad_deliveries WHERE id=$1 AND viewer_id=$2', [read(uuid,id),member.id]);
+    if (!delivery) throw new NotFoundException('This sponsored placement is unavailable.');
+    return reportToPlatform(member.id,'campaign',delivery.target,read(reportFields,body));
   }
 
   @Get('deliveries/:id/image')

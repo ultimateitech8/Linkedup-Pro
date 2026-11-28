@@ -111,20 +111,20 @@ function AccountCard({ account, changed }: SearchActions & { account: SalesAccou
   </article>;
 }
 
-export function LeadSearch({ changed, showPerson }: SearchActions & { showPerson: (id: string) => void }) {
+export function LeadSearch({ advanced, changed, showPerson }: SearchActions & { advanced: boolean; showPerson: (id: string) => void }) {
   const { snapshot, refresh, offset, search, paginate } = useSalesSearch<SalesLead>('leads');
   return <>
     <form className="card sales-filters field-form" onSubmit={search} aria-label="Lead search filters">
       <div className="sales-filter-grid">
         <label>Name, title, or skill<input type="search" name="q" maxLength={120} placeholder="e.g. Product design" /></label>
-        <label>Company<input name="company" maxLength={120} placeholder="e.g. Forma" /></label>
+        <label>Company<input name="company" disabled={!advanced} maxLength={120} placeholder="e.g. Forma" /></label>
         <label>Location<input name="location" maxLength={120} /></label>
-        <label>Connection level<select name="relationship"><option value="">Any relationship</option>
+        <label>Connection level<select name="relationship" disabled={!advanced}><option value="">Any relationship</option>
           <option value="connected">1st degree</option><option value="mutual">2nd degree</option><option value="outside">Outside your network</option></select></label>
       </div>
       <div className="sales-filter-actions">
-        <label className="sales-check"><input type="checkbox" name="leaders" value="1" /> Leadership signals only</label>
-        <label className="sales-check"><input type="checkbox" name="recommended" value="1" /> Recommended leads</label>
+        <label className="sales-check"><input type="checkbox" name="leaders" disabled={!advanced} value="1" /> Leadership signals only</label>
+        <label className="sales-check"><input type="checkbox" name="recommended" disabled={!advanced} value="1" /> Recommended leads</label>
         <button className="button primary"><Search size={17} /> Search leads</button>
       </div>
     </form>
@@ -139,19 +139,19 @@ export function LeadSearch({ changed, showPerson }: SearchActions & { showPerson
   </>;
 }
 
-export function AccountSearch({ changed }: SearchActions) {
+export function AccountSearch({ advanced, changed }: SearchActions & { advanced: boolean }) {
   const { snapshot, refresh, offset, search, paginate } = useSalesSearch<SalesAccount>('accounts');
   return <>
     <form className="card sales-filters field-form" onSubmit={search} aria-label="Account search filters">
       <div className="sales-filter-grid sales-account-filters">
         <label>Company or keyword<input type="search" name="q" maxLength={120} /></label>
-        <label>Industry<input name="industry" maxLength={120} placeholder="e.g. Software" /></label>
+        <label>Industry<input name="industry" disabled={!advanced} maxLength={120} placeholder="e.g. Software" /></label>
         <label>Location<input name="location" maxLength={120} /></label>
-        <label>Company size<select name="size"><option value="">Any size</option>{sizes.map((size) => <option key={size}>{size}</option>)}</select></label>
-        <label>Workplace<select name="workplace"><option value="">Any workplace</option>{workplaces.map((place) => <option key={place}>{place}</option>)}</select></label>
+        <label>Company size<select name="size" disabled={!advanced}><option value="">Any size</option>{sizes.map((size) => <option key={size}>{size}</option>)}</select></label>
+        <label>Workplace<select name="workplace" disabled={!advanced}><option value="">Any workplace</option>{workplaces.map((place) => <option key={place}>{place}</option>)}</select></label>
       </div>
       <div className="sales-filter-actions">
-        <label className="sales-check"><input type="checkbox" name="hiring" value="1" /> Hiring now</label>
+        <label className="sales-check"><input type="checkbox" name="hiring" disabled={!advanced} value="1" /> Hiring now</label>
         <button className="button primary"><Search size={17} /> Search accounts</button>
       </div>
     </form>

@@ -23,12 +23,13 @@ const companyFields = z.object({
   workplace: z.enum(['On-site','Hybrid','Remote','Varies by role']), website: url, culture: optional(3000),
   ctaLabel: optional(40), ctaUrl: url,
   logoAlt: optional(240), bannerAlt: optional(240),
+  publiclyListed: z.union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')]).optional(),
   logoAction: z.enum(['keep','remove']).default('keep'), bannerAction: z.enum(['keep','remove']).default('keep')
 }).refine((fields) => Boolean(fields.ctaLabel) === Boolean(fields.ctaUrl), 'Provide both a button label and a link, or leave both blank.');
 const pageFields = z.object({ kind: z.enum(['Product','Showcase']), title: text(100), description: text(2000), url });
 type BrandFiles = { logo?: CoverUpload[]; banner?: CoverUpload[] };
 const branding = FileFieldsInterceptor([{ name: 'logo', maxCount: 1 }, { name: 'banner', maxCount: 1 }], {
-  limits: { fileSize: coverMaxBytes + 1, fieldSize: 12_000, fields: 16, parts: 19, files: 2 }
+  limits: { fileSize: coverMaxBytes + 1, fieldSize: 12_000, fields: 17, parts: 20, files: 2 }
 });
 
 function companyInput(body: unknown, files?: BrandFiles) {

@@ -2,7 +2,8 @@ import { NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { db } from './database.js';
 import { managesCompany } from './company-access.js';
-import { availableCreative } from './advertising.js';
+import { availableAdJob, availableCreative } from './advertising.js';
+import { fundedAd } from './ad-billing.js';
 import type { Cover } from './publication-cover.js';
 
 const utcDay = "(now() AT TIME ZONE 'UTC')::date";
@@ -12,8 +13,8 @@ export async function claimFeedAd(member: string) {
     WITH available AS (
       SELECT a.id FROM ad_campaigns a LEFT JOIN posts p ON p.id=a.post_id
       LEFT JOIN profiles profile ON profile.user_id=$1
-      WHERE a.state='active' AND a.starts_at<=now() AND (a.ends_at IS NULL OR a.ends_at>now()) AND a.delivered<a.budget
-        AND ${availableCreative} AND NOT ${managesCompany('a.company_id', '$1')}
+      WHERE a.state='active' AND a.review_status='approved' AND a.starts_at<=now() AND (a.ends_at IS NULL OR a.ends_at>now()) AND a.delivered<a.budget
+        AND ${availableCreative} AND ${availableAdJob} AND ${fundedAd} AND NOT ${managesCompany('a.company_id', '$1')}
         AND (a.target_location='' OR strpos(lower(COALESCE(profile.location,'')),lower(a.target_location))>0)
         AND (cardinality(a.target_skills)=0 OR EXISTS (
           SELECT 1 FROM unnest(a.target_skills) wanted JOIN unnest(profile.skills) skill ON lower(wanted)=lower(skill)
@@ -44,8 +45,8 @@ export async function clickFeedAd(member: string, id: string) {
     WITH clicked AS (
       UPDATE ad_deliveries d SET clicked_at=COALESCE(clicked_at,now())
       FROM ad_campaigns a LEFT JOIN posts p ON p.id=a.post_id
-      WHERE d.id=$2 AND d.viewer_id=$1 AND d.campaign_id=a.id AND ${availableCreative}
-      RETURNING a.objective,a.destination,a.company_id AS "companyId"
+      WHERE d.id=$2 AND d.viewer_id=$1 AND d.campaign_id=a.id AND a.review_status='approved' AND ${availableCreative} AND ${availableAdJob} AND ${fundedAd}
+      RETURNING a.objective,a.destination,a.company_id AS "companyId",a.job_id AS "jobId"
     ) SELECT * FROM clicked`, [member, id]);
   if (!destination) throw new NotFoundException('This sponsored placement is unavailable.');
   return destination;
@@ -55,7 +56,7 @@ export async function submitAdLead(member: { id: string; name: string; email: st
   const { rows: [delivery] } = await db.query(`
     WITH clicked AS (
       UPDATE ad_deliveries d SET clicked_at=COALESCE(clicked_at,now()) FROM ad_campaigns a LEFT JOIN posts p ON p.id=a.post_id
-      WHERE d.id=$2 AND d.viewer_id=$1 AND d.campaign_id=a.id AND a.objective='lead' AND ${availableCreative}
+      WHERE d.id=$2 AND d.viewer_id=$1 AND d.campaign_id=a.id AND a.objective='lead' AND a.review_status='approved' AND ${availableCreative} AND ${fundedAd}
       RETURNING d.id,d.campaign_id
     ), registered AS (
       INSERT INTO ad_leads(campaign_id,member_id,delivery_id,name,email,message)
@@ -68,7 +69,7 @@ export async function submitAdLead(member: { id: string; name: string; email: st
 export async function deliveredAdImage(member: string, id: string) {
   const { rows: [file] } = await db.query<Cover>(`
     SELECT a.image AS content,a.image_type AS mime FROM ad_deliveries d ${deliveredCampaign}
-    WHERE d.id=$2 AND d.viewer_id=$1 AND a.image IS NOT NULL`, [member, id]);
+    WHERE d.id=$2 AND d.viewer_id=$1 AND a.review_status='approved' AND a.image IS NOT NULL`, [member, id]);
   if (!file) throw new NotFoundException('This sponsored image is unavailable.');
   return file;
 }

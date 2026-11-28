@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { positiveId, read, requireUser } from './access.js';
+import { memberAccess, planRequired } from './entitlements.js';
 import { accountFilters, leadFilters, searchSalesAccounts, searchSalesLeads } from './sales-search.js';
 import {
   exportSalesCsv, leadUpdate, listName, removeSalesList, salesWorkspace, saveSalesList,
@@ -15,12 +16,22 @@ const toggle = z.object({ active: z.boolean() });
 export class SalesController {
   @Get('leads')
   async leads(@Req() request: Request, @Query() filters: unknown) {
-    return searchSalesLeads((await requireUser(request)).id, read(leadFilters, filters));
+    const user = await requireUser(request);
+    const query = read(leadFilters, filters);
+    if ((query.company || query.relationship || query.leaders || query.recommended) && !(await memberAccess(user.id)).advancedSearch) {
+      planRequired('Advanced lead filters require a plan with advanced search.');
+    }
+    return searchSalesLeads(user.id, query);
   }
 
   @Get('accounts')
   async accounts(@Req() request: Request, @Query() filters: unknown) {
-    return searchSalesAccounts((await requireUser(request)).id, read(accountFilters, filters));
+    const user = await requireUser(request);
+    const query = read(accountFilters, filters);
+    if ((query.industry || query.size || query.workplace || query.hiring) && !(await memberAccess(user.id)).advancedSearch) {
+      planRequired('Advanced company filters require a plan with advanced search.');
+    }
+    return searchSalesAccounts(user.id, query);
   }
 
   @Get('workspace')

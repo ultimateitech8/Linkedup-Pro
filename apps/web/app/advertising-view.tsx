@@ -8,7 +8,7 @@ import { adObjectives, campaignHref, campaignPath, formatAdDate, formatAdNumber,
 import { AdCampaignForm } from './ad-form';
 import { FilterTabs } from './views';
 
-type AdRoute = { view: 'workspace' } | { view: 'create'; company?: number; post?: number } | { view: 'campaign'; id: number };
+type AdRoute = { view: 'workspace' } | { view: 'create'; company?: number; post?: number; job?: number } | { view: 'campaign'; id: number };
 function readAdRoute(): AdRoute {
   const fields = new URLSearchParams(window.location.hash.split('?')[1]);
   const id = (key: string) => {
@@ -17,12 +17,12 @@ function readAdRoute(): AdRoute {
   };
   const campaign = id('campaign');
   if (campaign) return { view: 'campaign', id: campaign };
-  if (fields.get('new') === '1') return { view: 'create', company: id('company'), post: id('post') };
+  if (fields.get('new') === '1') return { view: 'create', company: id('company'), post: id('post'), job: id('job') };
   return { view: 'workspace' };
 }
 
 function CampaignStatus({ status }: { status: AdCampaignStatus }) {
-  const style = status === 'Running' ? 'green' : status === 'Draft' || status === 'Scheduled' ? 'violet' : 'ad-neutral';
+  const style = status === 'Running' ? 'green' : status === 'Draft' || status === 'Scheduled' || status === 'In review' ? 'violet' : 'ad-neutral';
   return <span className={`status ${style}`}>{status}</span>;
 }
 
@@ -94,7 +94,7 @@ function CampaignDetail({ id }: { id: number }) {
   const { save, busy, error } = useApiMutation();
   const campaign = snapshot && 'data' in snapshot ? snapshot.data : undefined;
   const draft = campaign?.state === 'draft';
-  const action = async (value: 'publish' | 'pause' | 'resume' | 'end') => {
+  const action = async (value: 'publish' | 'pause' | 'resume' | 'end' | 'revise') => {
     if (await save(campaignPath(id) + '/state', { action: value })) {
       setConfirmation(null);
       refresh();
@@ -111,7 +111,13 @@ function CampaignDetail({ id }: { id: number }) {
         <div className="ad-actions">
           <button className="button secondary" onClick={refresh}><RefreshCw size={16} /> Refresh metrics</button>
           {draft && <button className="button secondary" disabled={editing} onClick={() => setEditing(true)}><Pencil size={16} /> Edit draft</button>}
-          {draft && <button className="button primary" disabled={busy || editing} onClick={() => void action('publish')}>Publish campaign</button>}
+          {draft && <button className="button primary" disabled={busy || editing} onClick={() => void action('publish')}>
+            {campaign.reviewRequired || campaign.reviewStatus==='rejected' ? 'Submit for review' : 'Publish campaign'}</button>}
+          {campaign.status==='Review rejected' && <button className="button primary" disabled={busy} onClick={() => void action('revise')}>Revise campaign</button>}
+          {campaign.status==='Payment required' && <button className="button primary" disabled={busy} onClick={async () => {
+            const checkout = await save<{ url: string }>(campaignPath(id)+'/checkout',{});
+            if (checkout) window.location.assign(checkout.url);
+          }}>Pay for campaign</button>}
           {(campaign.status === 'Running' || campaign.status === 'Scheduled') && <button className="button secondary" disabled={busy} onClick={() => void action('pause')}>Pause campaign</button>}
           {campaign.status === 'Paused' && <button className="button primary" disabled={busy} onClick={() => void action('resume')}>Resume campaign</button>}
           {draft ? <button className="text-link" disabled={editing} onClick={() => setConfirmation('discard')}>Discard draft</button> :
@@ -119,6 +125,10 @@ function CampaignDetail({ id }: { id: number }) {
             <button className="text-link" onClick={() => setConfirmation('end')}>End campaign</button>}
         </div>
       </header>
+      {campaign.status==='In review' && <p className="muted">Delivery begins after approval and the scheduled start time.</p>}
+      {campaign.reviewStatus==='rejected' && campaign.reviewReason && <p className="form-error">{campaign.reviewReason}</p>}
+      {campaign.status==='Payment required' && <p className="muted">Stripe charges in packs of 1,000 impressions. Delivery starts after payment confirmation.</p>}
+      {campaign.payment && <p className="form-status">Campaign payment confirmed · {formatAdDate(campaign.payment.paidAt)}</p>}
       {error && !confirmation && <p role="alert" className="dialog-error">{error}</p>}
       {editing && draft ? <AdCampaignForm companies={[{ id: campaign.companyId, name: campaign.companyName }]} campaign={campaign}
         close={() => setEditing(false)} saved={() => { setEditing(false); refresh(); }} /> : <>
@@ -186,14 +196,14 @@ export function AdvertisingView() {
   const workspace = snapshot && 'data' in snapshot ? snapshot.data : undefined;
   const creating = route?.view === 'create';
   return <div className="ad-workspace">
-    <header className="ad-banner"><div><h1>Campaigns</h1><p>Promote company updates and reach members in the feed.</p></div>
+    <header className="ad-banner"><div><h1>Campaigns</h1><p>Promote company updates and open jobs in the feed.</p></div>
       <Megaphone size={85} strokeWidth={1.15} aria-hidden="true" /></header>
     {!snapshot && <p className="muted" role="status">Loading campaigns…</p>}
     {snapshot && 'error' in snapshot && <AdError message={snapshot.error} retry={refresh} />}
     {workspace && (!workspace.companies.length ? <Empty title="Manage a company page to create campaigns">
       <a className="text-link" href="#companies">Open Companies</a>
-    </Empty> : creating ? <AdCampaignForm key={`${route.company}:${route.post}`} companies={workspace.companies}
-      initial={workspace.companies.some((company) => company.id === route.company) ? { companyId: route.company, postId: route.post } : undefined}
+    </Empty> : creating ? <AdCampaignForm key={`${route.company}:${route.post}:${route.job}`} companies={workspace.companies}
+      initial={workspace.companies.some((company) => company.id === route.company) ? { companyId: route.company, postId: route.post, jobId: route.job } : undefined}
       close={() => { window.location.hash = 'advertising'; }} saved={(id) => { window.location.hash = campaignHref(id); }} /> : <>
       <div className="section-heading ad-list-heading"><h2>Company campaigns</h2><a className="button primary" href="#advertising?new=1"><Plus size={17} /> New campaign</a></div>
       {workspace.campaigns.length ? <div className="ad-campaign-grid">{workspace.campaigns.map((campaign) =>

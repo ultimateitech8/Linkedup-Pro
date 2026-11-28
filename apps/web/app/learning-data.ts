@@ -4,13 +4,13 @@ export const levels = ['Beginner', 'Intermediate', 'Advanced'] as const;
 export type CourseSearchResult = { id: number; title: string; category: typeof categories[number] };
 export type Course = CourseSearchResult & {
   description: string; level: typeof levels[number]; skills: string[]; instructor: string;
-  publishedAt: string | null; lessonCount: number; minutes: number; saved: boolean;
+  publishedAt: string | null; premiumOnly: boolean; lessonCount: number; minutes: number; saved: boolean;
   enrolled: boolean; completedLessons: number[] | null; certificateId: string | null; onProfile: boolean | null;
 };
 type LessonQuiz = { prompt: string; choices: string[] };
 export type LessonInput = { title: string; minutes: number; notes: string; video: string; exercise: string; quiz: (LessonQuiz & { answer: number }) | null };
 export type CourseLesson = { number: number; title: string; minutes: number; notes?: string; video?: string; exercise?: string; quiz?: LessonQuiz | null };
-export type CourseDetail = Course & { lessons: CourseLesson[]; draftLessons?: LessonInput[] };
+export type CourseDetail = Course & { locked: boolean; lessons: CourseLesson[]; draftLessons?: LessonInput[] };
 export type LearningPath = { id: number; title: string; description: string; courses: { id: number; title: string; completed: boolean }[] };
 export type Catalog = { courses: Course[]; paths: LearningPath[] };
 export type Certificate = { id: string; courseId: number; title: string; recipient: string; instructor: string; completedAt: string };

@@ -72,8 +72,10 @@ export function HiringReport({ jobs }: { jobs: HiringActivity[] }) {
         <dl className="analytics-count-list">
           <div><dt>Submitted</dt><dd>{numberText(job.submitted)}</dd></div>
           <div><dt>In review</dt><dd>{numberText(job.reviewing)}</dd></div>
+          <div><dt>Shortlisted</dt><dd>{numberText(job.shortlisted)}</dd></div>
           <div><dt>Interview</dt><dd>{numberText(job.interviews)}</dd></div>
           <div><dt>Offer</dt><dd>{numberText(job.offers)}</dd></div>
+          <div><dt>Hired</dt><dd>{numberText(job.hired)}</dd></div>
           <div><dt>Not selected</dt><dd>{numberText(job.rejected)}</dd></div>
           <div><dt>Median time to first response</dt><dd>{responseTime(job.medianResponseHours)}</dd></div>
         </dl>

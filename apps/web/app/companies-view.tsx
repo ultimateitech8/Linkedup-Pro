@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Globe2, Link2, MapPin, Package, Pencil, Plus, Search, UsersRound } from 'lucide-react';
+import { BadgeCheck, Check, Globe2, Link2, MapPin, Package, Pencil, Plus, Search, UsersRound } from 'lucide-react';
 import { Avatar, BrandAvatar, Empty, FeedPost, JobListItem } from './components';
 import { CompanyProfileForm, CompanyUpdateForm, ShowcaseForm } from './company-forms';
 import { mayManageCompany, roleName, type CompanyDetail, type CompanyMember, type CompanyPage, type Showcase } from './company-data';
 import { api, companyImagePath, day, type Action, type Dashboard } from './data';
 import { FilterTabs, type Modal } from './views';
+import { CompanyVerification } from './company-verification';
 
 type Route = { company: number; page: number | null } | null;
 type Panel = 'create' | 'edit' | 'update' | 'showcase';
@@ -33,7 +34,8 @@ function CompanyCard({ item, open }: { item: CompanyPage; open: () => void }) {
       {item.hasBanner && <img src={companyImagePath(item, 'banner')} alt={item.bannerAlt} loading="lazy" />}
     </div>
     <div className="company-card-content"><div className="company-logo-tile"><BrandAvatar brand={item} size={52} /></div>
-      <h2><button className="group-title-link" onClick={open}>{item.name}</button></h2>
+      <h2><button className="group-title-link" onClick={open}>{item.name}</button>
+        {item.verified && <BadgeCheck size={17} className="verified-icon" aria-label="Verified company domain" />}</h2>
       <p className="company-card-meta">{item.industry} · {item.headquarters}</p>
       <p className="company-card-description">{item.description}</p>
       <div className="company-card-footer"><span className="company-followers"><UsersRound size={16} />{plural(item.followerCount, 'follower')}</span>
@@ -192,7 +194,8 @@ export function CompaniesView({ dashboard, action, showModal, showPerson, manage
         <div className="company-hero-content">
           <div className="company-logo-tile"><BrandAvatar brand={company} size={72} /></div>
           <div className="company-hero-heading"><div>
-            <h1>{company.name}</h1><p className="company-hero-meta"><span>{company.industry}</span><span><MapPin size={16} />{company.headquarters}</span>
+            <h1>{company.name}</h1>{company.verified && <span className="status green"><BadgeCheck size={16} /> Verified company domain</span>}
+            <p className="company-hero-meta"><span>{company.industry}</span><span><MapPin size={16} />{company.headquarters}</span>
               <span><UsersRound size={17} />{plural(company.followerCount, 'follower')}</span></p>
           </div>{canManage && <button className="button secondary" onClick={() => setPanel('edit')}><Pencil size={17} /> Edit company</button>}</div>
           <div className="company-hero-actions">
@@ -216,6 +219,7 @@ export function CompaniesView({ dashboard, action, showModal, showPerson, manage
             <div><dt>Workplace</dt><dd>{company.workplace}</dd></div>
           </dl>
           {company.website && <a className="text-link company-site-link" href={company.website} target="_blank" rel="noreferrer"><Globe2 size={16} /> Visit company website</a>}
+          {company.publiclyListed && <a className="text-link company-site-link" href={`/companies/${company.id}`}>View public company page</a>}
         </section>
         {company.locations.length > 0 && <section className="card content-card"><h2>Other locations</h2>
           <div className="company-locations">{company.locations.map((place) => <span className="status" key={place}><MapPin size={14} />{place}</span>)}</div>
@@ -271,6 +275,7 @@ export function CompaniesView({ dashboard, action, showModal, showPerson, manage
         </article>)}</div> : <Empty title="No product or showcase pages yet" />}
       </>}
       {activeTab === 'Manage' && canManage && detail.analytics && <div className="column-stack">
+        <CompanyVerification id={company.id} changed={() => void load(company.id)} />
         <section className="card content-card"><div className="section-heading"><h2>Page analytics</h2>
           <a className="text-link" href="#analytics?tab=companies">Open Analytics</a></div><dl className="event-metrics company-metrics">
           <div><dt>Unique visitors</dt><dd>{detail.analytics.visitorCount}</dd></div>

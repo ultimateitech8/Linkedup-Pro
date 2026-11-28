@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import { Clipboard, Sparkles, X } from 'lucide-react';
-import { useApiMutation } from './api-resource';
-import { writingTasks, type AiDraft, type TextTask } from './ai-data';
+import { useApiMutation, useApiResource } from './api-resource';
+import { writingTasks, type AiDraft, type AiStatus, type TextTask } from './ai-data';
 
 export function AiDraftResult({ text, apply, title = 'AI suggestion' }: {
   text: string; apply?: (text: string) => void; title?: string;
@@ -55,9 +55,19 @@ export function InlineAiDraft({ task, label, context, apply }: {
 }) {
   const [source, setSource] = useState<string | null>(null);
   if (source === null) return <button className="text-link ai-inline-trigger" type="button" onClick={() => setSource(context())}><Sparkles size={15} /> {label}</button>;
+  return <AiDraftPanel task={task} label={label} source={source} apply={apply} close={() => setSource(null)} />;
+}
+
+export function AiDraftPanel({ task, label, source, apply, close }: {
+  task: Exclude<TextTask, 'career'>; label: string; source: string; apply: (value: string) => void; close: () => void;
+}) {
+  const { snapshot, refresh } = useApiResource<AiStatus>('ai/status');
+  const status = snapshot && 'data' in snapshot ? snapshot.data : undefined;
   return <section className="ai-inline-panel" aria-label={label}>
     <div className="section-heading"><strong>{label}</strong><button className="icon-btn" type="button" aria-label="Close AI drafting"
-      onClick={() => setSource(null)}><X size={17} /></button></div>
-    <DraftEditor task={task} initial={source} apply={(value) => { apply(value); setSource(null); }} />
+      onClick={close}><X size={17} /></button></div>
+    {status?.available && status.remaining === 0 && <p className="ai-note">Daily AI limit reached. Requests reset at midnight UTC.</p>}
+    <DraftEditor task={task} initial={source} enabled={!status || status.available && status.remaining > 0} onDone={refresh}
+      apply={(value) => { apply(value); close(); }} />
   </section>;
 }

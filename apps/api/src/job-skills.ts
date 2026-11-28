@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { db } from './database.js';
-import { jobFields, jobVisibility } from './jobs-query.js';
+import { jobFields, jobVisibility, openJob } from './jobs-query.js';
 
 const clean = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 export const listedSkills = z.array(z.string().trim().min(1).max(50)).max(16).transform((values) => {
@@ -50,7 +50,7 @@ export async function searchJobsByFilters(member: string, filter: JobSearchFilte
     CROSS JOIN LATERAL (
       SELECT count(*)::int AS hits FROM unnest($2::text[]) word
       WHERE strpos(lower(concat_ws(' ',j.title,j.description,COALESCE(c.name,j.company),array_to_string(j.required_skills,' '))),lower(word))>0
-    ) relevancy WHERE NOT j.closed AND (cardinality($2::text[])=0 OR relevancy.hits>0)
+    ) relevancy WHERE ${openJob} AND (cardinality($2::text[])=0 OR relevancy.hits>0)
       AND ($3='' OR strpos(lower(j.location),lower($3))>0)
       AND ($4='' OR j.work_mode=$4) AND ($5='' OR j.employment_type=$5)
     ORDER BY relevancy.hits DESC,j.created_at DESC,j.id DESC LIMIT 20`,

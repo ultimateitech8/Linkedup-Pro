@@ -1,21 +1,31 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
-  BadgeCheck, Check, ChevronRight, ExternalLink, MapPin, MessageCircle, Pencil, Plus, Send, Sparkles, UserRoundPlus
+  BadgeCheck, Check, ChevronRight, Clock3, MapPin, Pencil, Plus, Search, Sparkles, UserRoundPlus
 } from 'lucide-react';
 import {
   Avatar, Empty, FeedPost, HomeAside, JobListItem, PersonAction, ProjectItem, ResumeLink, SortSelect, Timeline
 } from './components';
 import { useApiResource } from './api-resource';
 import { SponsoredPlacement } from './ad-placement';
-import { InlineAiDraft } from './ai-draft';
-import { ago, type Action, type Dashboard, type Job, type Person, type View } from './data';
+import { ago, type Action, type Dashboard, type Person, type Post, type View } from './data';
+import { PublicProfileSettings } from './public-profile-settings';
+import { ProfileRecords } from './profile-records';
+import { profilePicture } from './profile-records-data';
+import { ScheduledFeed } from './scheduled-feed';
+import { HiringWorkspace, ScreeningAnswers } from './hiring-workspace';
+import { JobAlerts, JobFinder } from './job-finder';
+import { AccountSecurity } from './account-security';
+import { ConnectedApps } from './connected-apps';
+import { AccountDataSettings } from './account-data-settings';
+import { onboardingHref } from './public-data';
 
 export type Modal =
-  | { kind: 'create' | 'profile' | 'project' | 'demo' }
+  | { kind: 'create'; draft?: string; jobId?: number }
+  | { kind: 'profile' | 'project' | 'demo' }
   | { kind: 'newJob'; company?: { id: number; name: string } }
-  | { kind: 'job' | 'apply' | 'report'; id: number }
+  | { kind: 'job' | 'apply' | 'report' | 'editJob'; id: number }
   | { kind: 'person'; id: string };
 type Props = {
   dashboard: Dashboard; action: Action; show: (modal: Modal) => void; go: (view: View) => void;
@@ -24,8 +34,44 @@ type Props = {
 
 export function Home({ dashboard, action, show, go, showPerson }: Props) {
   const [sort, updateSort] = useState('latest');
+  const [scheduled, setScheduled] = useState(false);
+  const [route, setRoute] = useState({ post: 0, q: '', offset: 0 });
+  useEffect(() => {
+    const read = () => {
+      const [view, query] = window.location.hash.slice(1).split('?');
+      if (view && view !== 'home') return;
+      const params = new URLSearchParams(query);
+      const id = Number(params.get('post'));
+      const offset = Number(params.get('offset'));
+      setRoute({
+        post: Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : 0,
+        q: (params.get('q') ?? '').trim().slice(0, 120),
+        offset: Number.isInteger(offset) && offset >= 0 && offset <= 100_000 ? offset : 0
+      });
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+  const { snapshot: single, refresh: refreshPost } = useApiResource<Post>(route.post ? `posts/${route.post}` : null);
+  const { snapshot: search, refresh: refreshSearch } = useApiResource<{ posts: Post[]; next: number | null }>(
+    !route.post && route.q ? `feed/search?q=${encodeURIComponent(route.q)}&offset=${route.offset}` : null);
   const recent = dashboard.posts.filter((post) => !post.groupId && !post.eventId && (!post.company || post.followsCompany)).slice(0, 60);
-  const posts = sort === 'popular' ? [...recent].sort((a, b) => b.likes - a.likes) : recent;
+  const connected = new Set(dashboard.people.filter((person) => person.connection === 'connected').map((person) => person.id));
+  const skills = dashboard.me.skills.map((skill) => skill.toLowerCase());
+  const rank = (post: Post) => Number(connected.has(post.author.id) || post.followsCompany) * 4 + Number(skills.some((skill) =>
+    post.body.toLowerCase().includes(skill))) * 3 + Math.min(5, post.likes + post.commentCount);
+  const posts = sort === 'popular' ? [...recent].sort((a, b) => b.likes - a.likes) :
+    sort === 'recommended' ? [...recent].sort((a, b) => rank(b) - rank(a)) : recent;
+  const selected = route.post ? single : route.q ? search : undefined;
+  const shown = route.post ? single && 'data' in single ? [single.data] : [] : route.q ? search && 'data' in search ? search.data.posts : [] : posts;
+  const filtered = Boolean(route.post || route.q);
+  const postAction: Action = async (...args) => {
+    const ok = await action(...args);
+    if (ok && route.post) refreshPost();
+    if (ok && route.q) refreshSearch();
+    return ok;
+  };
   return <>
     <div className="page-intro home-intro"><div><h1>Home feed</h1><p>Welcome back, {dashboard.me.name.split(' ')[0]}.</p></div></div>
     <div className="home-grid">
@@ -43,15 +89,31 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
           <button className="composer-input" type="button" onClick={() => show({ kind: 'create' })}>Share something with your network…</button>
           <button className="icon-btn compose-edit" aria-label="Write a post" onClick={() => show({ kind: 'create' })}><Pencil size={18} /></button>
         </div>
-        <div className="section-heading feed-heading"><h2>Community feed</h2><SortSelect sort={sort} update={updateSort} /></div>
-        <SponsoredPlacement key={dashboard.me.id} member={dashboard.me} />
-        {posts.length ? <div className="post-stack">{posts.map((post) =>
-          <FeedPost post={post} dashboard={dashboard} action={action} showPerson={showPerson} trackAnalytics
-            showReport={(id) => show({ kind: 'report', id })} key={post.id} />)}</div> :
-          <Empty title="Your feed is ready"><button className="text-link" onClick={() => show({ kind: 'create' })}>Write the first post</button></Empty>}
+        <div className="feed-tools"><form key={route.q} className="feed-search" onSubmit={(event) => {
+          event.preventDefault();
+          const q = String(new FormData(event.currentTarget).get('q') ?? '').trim();
+          window.location.hash = q ? `home?q=${encodeURIComponent(q)}` : '';
+        }}><input name="q" type="search" aria-label="Search posts" placeholder="Search posts or hashtags" maxLength={120} defaultValue={route.q} />
+          <button className="button secondary"><Search size={17} /> Search</button></form>
+          <button className="button secondary" onClick={() => setScheduled(true)}><Clock3 size={17} /> Scheduled posts</button></div>
+        <div className="section-heading feed-heading"><h2>{route.post ? 'Post' : route.q ? 'Search results' : 'Community feed'}</h2>
+          {filtered ? <a className="text-link" href="#home">Back to feed</a> : <SortSelect sort={sort} update={updateSort} />}</div>
+        {!filtered && <SponsoredPlacement key={dashboard.me.id} member={dashboard.me} />}
+        {filtered && !selected ? <p className="muted" role="status">Loading posts…</p> :
+          selected && 'error' in selected ? <Empty title="Post unavailable">{selected.error}</Empty> :
+          shown.length ? <div className="post-stack">{shown.map((post) =>
+            <FeedPost post={post} dashboard={dashboard} action={postAction} showPerson={showPerson} trackAnalytics showContext={Boolean(route.post)}
+              openJob={(id) => show({ kind: 'job', id })} showReport={(id) => show({ kind: 'report', id })} key={post.id} />)}</div> :
+            route.q ? <Empty title="No matching posts">Try a different search.</Empty> :
+            <Empty title="Your feed is ready"><button className="text-link" onClick={() => show({ kind: 'create' })}>Write the first post</button></Empty>}
+        {!route.post && route.q && search && 'data' in search && (route.offset > 0 || search.data.next !== null) && <div className="button-row">
+          {route.offset > 0 && <a className="button secondary" href={`#home?q=${encodeURIComponent(route.q)}&offset=${Math.max(0, route.offset - 20)}`}>Previous</a>}
+          {search.data.next !== null && <a className="button secondary" href={`#home?q=${encodeURIComponent(route.q)}&offset=${search.data.next}`}>Next</a>}
+        </div>}
       </div>
       <HomeAside dashboard={dashboard} go={go} showJob={(job) => show({ kind: 'job', id: job.id })} showPerson={showPerson} action={action} />
     </div>
+    {scheduled && <ScheduledFeed close={() => setScheduled(false)} revision={dashboard.notifications[0]?.id} />}
   </>;
 }
 
@@ -81,57 +143,24 @@ export function FilterTabs({ values, current, change }: { values: string[]; curr
     aria-pressed={current === value} key={value} onClick={() => change(value)}>{value}</button>)}</div>;
 }
 
-export function Jobs({ dashboard, action, show, area, changeArea }: Props & { area: string; changeArea: (value: string) => void }) {
-  const [query, setQuery] = useState('');
-  const [mode, setMode] = useState('Any location type');
-  const jobs = dashboard.jobs.filter((job) => !job.closed &&
-    `${job.title} ${job.company} ${job.location}`.toLowerCase().includes(query.trim().toLowerCase()) &&
-    (mode === 'Any location type' || mode === job.workMode));
-  const owned = dashboard.jobs.filter((job) => job.canManage);
-  const save = (job: Job) => action(`jobs/${job.id}/save`, { active: !job.saved }, job.saved ? 'Job removed from saved' : 'Job saved');
+export function Jobs({ dashboard, action, show, area, changeArea, recommend }: Props & {
+  area: string; changeArea: (value: string) => void; recommend: boolean;
+}) {
   return <>
     <PageHeading title="Jobs" copy="Find opportunities and follow your applications."><div className="ai-action-row">
       {dashboard.me.aiAvailable && <a className="button secondary" href="#ai?tab=search"><Sparkles size={17} /> AI job search</a>}
       <button className="button primary" onClick={() => show({ kind: 'newJob' })}><Plus size={18} /> Post a job</button></div></PageHeading>
-    <FilterTabs values={['Explore', 'My applications', 'Manage jobs']} current={area} change={changeArea} />
-    {area === 'Explore' && <>
-      <div className="job-filter">
-        <input aria-label="Search jobs" placeholder="Search by job title, company, or location" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <label className="sr-only" htmlFor="work-mode">Location type</label><select id="work-mode" value={mode} onChange={(event) => setMode(event.target.value)}>
-          {['Any location type', 'Remote', 'Hybrid', 'On-site'].map((option) => <option key={option}>{option}</option>)}
-        </select>
-      </div>
-      {jobs.length ? <div className="jobs-grid">{jobs.map((job) => <JobListItem key={job.id} job={job} application={dashboard.applications.find((item) => item.jobId === job.id)}
-        showJob={() => show({ kind: 'job', id: job.id })} save={() => void save(job)} />)}</div> : <Empty title="No matching jobs">Try another search or location type.</Empty>}
-    </>}
+    <FilterTabs values={['Explore', 'My applications', 'Job alerts', 'Manage jobs']} current={area} change={changeArea} />
+    {area === 'Explore' && <JobFinder key={String(recommend)} initiallyRecommended={recommend}
+      dashboard={dashboard} action={action} open={(id) => show({ kind: 'job', id })} />}
+    {area === 'Job alerts' && <JobAlerts />}
     {area === 'My applications' && (dashboard.applications.length ? <div className="column-stack">{dashboard.applications.map((application) => <section className="card content-card" key={application.id}>
       <div className="section-heading"><div><h2>{application.title}</h2><p className="muted">{application.company}</p></div><span className="status violet">{application.timeline[0]?.status}</span></div>
       <Timeline events={application.timeline} />
       <ResumeLink application={application} />
+      <ScreeningAnswers answers={application.screeningAnswers} />
     </section>)}</div> : <Empty title="No applications yet">Jobs you apply for will appear here with status updates.</Empty>)}
-    {area === 'Manage jobs' && (owned.length ? <div className="column-stack">{owned.map((job) => {
-      const applications = dashboard.hiring.filter((item) => item.jobId === job.id);
-      return <section className="card content-card" key={job.id}>
-        <div className="section-heading"><div><h2>{job.title}</h2><p className="muted">{job.company} · {applications.length} {applications.length === 1 ? 'applicant' : 'applicants'}</p></div>
-          {job.closed ? <span className="status">Closed</span> : <button className="button secondary compact" onClick={() => {
-            if (window.confirm('Close this listing and notify its applicants?')) void action(`jobs/${job.id}/close`, undefined, 'Job closed');
-          }}>Close listing</button>}
-        </div>
-        {applications.map((item) => <div className="candidate" key={item.id}>
-          <div><strong>{item.applicant}</strong>{item.note && <p>{item.note}</p>}
-            <ResumeLink application={item} />
-            {item.project && <div className="candidate-project"><strong>{item.project.title}</strong>
-              {item.project.verified && <BadgeCheck className="verified-icon" size={17} aria-label="Confirmed project" />}<p>{item.project.contribution}</p>
-              {item.project.url && <a className="text-link" href={item.project.url} target="_blank" rel="noreferrer">View work <ExternalLink size={13} /></a>}
-            </div>}
-          </div>
-          <select aria-label={`Update status for ${item.applicant}`} value={item.status} disabled={job.closed}
-            onChange={(event) => action(`applications/${item.id}`, { status: event.target.value }, 'Application status updated', 'PATCH')}>
-            <option disabled>Submitted</option><option>In review</option><option>Interview</option><option>Offer</option><option>Not selected</option><option disabled>Role closed</option>
-          </select>
-        </div>)}
-      </section>;
-    })}</div> : <Empty title="You haven’t posted a job">Your listings and applicants will appear here.</Empty>)}
+    {area === 'Manage jobs' && <HiringWorkspace dashboard={dashboard} action={action} show={show} />}
   </>;
 }
 
@@ -139,14 +168,20 @@ export function Profile({ dashboard, show, action }: Props) {
   const me = dashboard.me;
   return <>
     <PageHeading title="My profile" />
-    <section className="card profile-full"><div className="profile-pattern"><span /><span /><span /></div>
+    {me.onboardingStatus === 'deferred' && <section className="card content-card section-heading">
+      <div><h2>Finish setting up your profile</h2><p className="muted">Add your professional details and choose what you want to do first.</p></div>
+      <a className="button secondary" href={onboardingHref('/#profile', true)}>Continue setup</a>
+    </section>}
+    <section className="card profile-full"><div className="profile-pattern">{me.hasBanner
+      ? <img src={profilePicture(me.id, 'banner')} alt="" className="profile-banner-photo" />
+      : <><span /><span /><span /></>}</div>
       <div className="profile-full-info"><div className="avatar-border"><Avatar person={me} size={83} /></div>
         <button className="button secondary" onClick={() => show({ kind: 'profile' })}><Pencil size={17} /> Edit profile</button>
         <h2>{me.name}</h2><p>{me.headline || 'Linkedup Pro member'}</p>{me.location && <small><MapPin size={15} /> {me.location}</small>}
       </div>
     </section>
     {me.about && <section className="card content-card"><h2>About</h2><p className="body-copy">{me.about}</p></section>}
-    {!!me.skills.length && <section className="card content-card"><h2>Skills</h2><div className="skill-list">{me.skills.map((skill) => <span className="status violet" key={skill}>{skill}</span>)}</div></section>}
+    <ProfileRecords id={me.id} viewer={me.id} action={action} hasPhoto={Boolean(me.image)} />
     {!!dashboard.pendingProjects.length && <section className="card content-card"><h2>Verification requests</h2>
       {dashboard.pendingProjects.map((project) => <div className="verification-request" key={project.id}>
         <p><strong>{project.owner}</strong> asked you to confirm their work.</p><ProjectItem project={project} />
@@ -168,60 +203,27 @@ export function Saved({ dashboard, show, showPerson, action }: Props) {
     <FilterTabs current={tab} values={['Posts', 'Jobs']} change={setTab} />
     {tab === 'Posts' ? posts.length ? <div className="post-stack narrow">{posts.map((post) =>
       <FeedPost key={post.id} post={post} dashboard={dashboard} action={action} showPerson={showPerson} showContext
-        showReport={(id) => show({ kind: 'report', id })} />)}</div> : <Empty title="No saved posts yet" /> :
+        openJob={(id) => show({ kind: 'job', id })} showReport={(id) => show({ kind: 'report', id })} />)}</div> : <Empty title="No saved posts yet" /> :
       jobs.length ? <div className="jobs-grid">{jobs.map((job) => <JobListItem key={job.id} job={job} showJob={() => show({ kind: 'job', id: job.id })}
         save={() => void action(`jobs/${job.id}/save`, { active: false }, 'Job removed from saved')} />)}</div> : <Empty title="No saved jobs yet" />}
   </>;
 }
 
-export function Messages({ dashboard, action, selected, select }: Props & { selected: string; select: (id: string) => void }) {
-  const [text, setText] = useState('');
-  const [sending, setSending] = useState(false);
-  const bottom = useRef<HTMLDivElement>(null);
-  const people = dashboard.people.filter((person) => person.connection === 'connected' ||
-    dashboard.messages.some((message) => message.sender === person.id || message.recipient === person.id));
-  const missing = Boolean(selected && !dashboard.people.some((person) => person.id === selected));
-  const { snapshot: additional } = useApiResource<Person>(missing ? `profiles/${encodeURIComponent(selected)}` : null, dashboard.notifications[0]?.id);
-  if (additional && 'data' in additional && (additional.data.connection === 'connected' ||
-    dashboard.messages.some((message) => message.sender === selected || message.recipient === selected))) people.push(additional.data);
-  const person = people.find((item) => item.id === selected) ?? (missing ? undefined : people[0]);
-  const thread = person ? dashboard.messages.filter((message) => message.sender === person.id || message.recipient === person.id).reverse() : [];
-  const lastId = thread.at(-1)?.id;
-  useEffect(() => { if (bottom.current?.parentElement) bottom.current.parentElement.scrollTop = bottom.current.parentElement.scrollHeight; }, [lastId, person?.id]);
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    if (!person || !text.trim()) return;
-    setSending(true);
-    if (await action(`messages/${person.id}`, { body: text })) setText('');
-    setSending(false);
-  }
-  return <>
-    <PageHeading title="Messages" />
-    {missing && !additional ? <p className="muted" role="status">Loading conversation…</p> :
-      missing && !person ? <Empty title="This conversation is unavailable"><button className="text-link" onClick={() => select('')}>View other conversations</button></Empty> :
-      !person ? <Empty title="No conversations yet">Connect with someone to start a conversation.</Empty> :
-      <section className="card inbox">
-        <div className="inbox-list">{people.map((item) => <button key={item.id} aria-pressed={person.id === item.id} onClick={() => { select(item.id); setText(''); }}>
-          <Avatar person={item} size={40} /><span>{item.name}</span><ChevronRight size={15} /></button>)}</div>
-        <div className="inbox-thread"><div className="thread-heading"><Avatar person={person} size={39} /><div><strong>{person.name}</strong><small>{person.headline}</small></div></div>
-          <div className="thread-messages">{thread.length ? thread.map((item) => <div className={`message ${item.sender === dashboard.me.id ? 'mine' : ''}`} key={item.id}>
-            <p>{item.body}</p><small>{ago(item.createdAt)}</small>
-          </div>) : <div className="thread-empty"><MessageCircle size={22} /><p>Start a conversation with {person.name.split(' ')[0]}.</p></div>}
-            <div ref={bottom} />
-          </div>
-          {person.connection === 'connected' && dashboard.me.aiAvailable && <div className="message-ai-tools">
-            <InlineAiDraft key={person.id} task="message" label="Draft or polish message" context={() => text}
-              apply={(value) => setText(value.replace(/\s*\r?\n\s*/g, ' '))} />
-          </div>}
-          {person.connection === 'connected' && <form className="message-form" onSubmit={send}><input aria-label="Message" placeholder="Write a message…" value={text} maxLength={3000} onChange={(event) => setText(event.target.value)} />
-            <button className="button primary" disabled={!text.trim() || sending}><Send size={17} /><span>Send</span></button></form>}
-        </div>
-      </section>}
-  </>;
-}
-
-export function SettingsView({ dashboard, demo, logout }: { dashboard: Dashboard; demo: () => void; logout: () => void }) {
+export function SettingsView({ dashboard, action, demo, logout, reload }: {
+  dashboard: Dashboard; action: Action; demo: () => void; logout: () => void; reload: () => Promise<unknown>;
+}) {
   return <><PageHeading title="Settings" /><section className="card content-card"><h2>Account</h2><p className="body-copy">{dashboard.me.email}</p>
-    <div className="button-row"><button className="button secondary" onClick={logout}>Sign out</button>
-      {dashboard.demoMode && <button className="button secondary" onClick={demo}>Switch demo account</button>}</div></section></>;
+    <div className="button-row"><a className="button secondary" href="#billing?tab=invoices">Billing history</a>
+      <button className="button secondary" onClick={logout}>Sign out</button>
+      {dashboard.demoMode && <button className="button secondary" onClick={demo}>Switch demo account</button>}</div></section>
+    <AccountSecurity dashboard={dashboard} reload={reload} />
+    <ConnectedApps />
+    <AccountDataSettings demo={dashboard.demoMode && /^(alex|maya|jordan|priya|daniel)@example\.test$/.test(dashboard.me.email)} />
+    <PublicProfileSettings profile={dashboard.me} action={action} />
+    <section className="card content-card"><h2>Recruiter discovery</h2>
+      <p className="muted">Let hiring teams find your name, headline, location, skills, career status and confirmed public work when they search for candidates.</p>
+      <label className="guest-check"><input type="checkbox" checked={dashboard.me.discoverableForHiring}
+        onChange={(event) => void action('profile/hiring-discoverability',{ enabled: event.target.checked },'Recruiter discovery updated','PATCH')} />
+        Include me in recruiter search</label>
+    </section></>;
 }

@@ -6,6 +6,7 @@ import { useApiResource } from './api-resource';
 import { AccountSearch, LeadSearch, SalesLoadError } from './sales-search-view';
 import { SalesLists, SalesPipeline } from './sales-workspace';
 import type { SalesWorkspace } from './sales-data';
+import { PlanNotice } from './plan-access';
 import { FilterTabs } from './views';
 
 const tabs = ['Leads', 'Accounts', 'Pipeline', 'Lists'] as const;
@@ -37,6 +38,9 @@ export function SalesView({ showPerson, message, revision }: {
   }, []);
   const workspaceTab = route?.tab === 'Pipeline' || route?.tab === 'Lists';
   const { snapshot, refresh } = useApiResource<SalesWorkspace>(workspaceTab ? 'sales/workspace' : null, revision);
+  const searchTab = route?.tab === 'Leads' || route?.tab === 'Accounts';
+  const { snapshot: access, refresh: refreshAccess } = useApiResource<{ advancedSearch: boolean }>(searchTab ? 'billing/access' : null, undefined, searchTab);
+  const advanced = access && 'data' in access ? access.data.advancedSearch : false;
 
   return <div className="sales">
     <header className="sales-banner"><div><h1>Sales</h1><p>Find leads, research companies, and manage your follow-ups.</p></div>
@@ -44,8 +48,10 @@ export function SalesView({ showPerson, message, revision }: {
     <FilterTabs values={[...tabs]} current={route?.tab ?? 'Leads'} change={(value) => {
       window.location.hash = value === 'Leads' ? 'sales' : `sales?tab=${value.toLowerCase()}`;
     }} />
-    {route?.tab === 'Leads' && <LeadSearch showPerson={showPerson} changed={refresh} />}
-    {route?.tab === 'Accounts' && <AccountSearch changed={refresh} />}
+    {searchTab && access && 'data' in access && !advanced && <PlanNotice>Keyword and location search are available on Free. Choose a plan with advanced filters to narrow your results further.</PlanNotice>}
+    {searchTab && access && 'error' in access && <SalesLoadError message={access.error} retry={refreshAccess} />}
+    {route?.tab === 'Leads' && <LeadSearch key={String(advanced)} advanced={advanced} showPerson={showPerson} changed={refresh} />}
+    {route?.tab === 'Accounts' && <AccountSearch key={String(advanced)} advanced={advanced} changed={refresh} />}
     {workspaceTab && <>
       {!snapshot && <p className="muted" role="status">Loading your sales workspace…</p>}
       {snapshot && 'error' in snapshot && <SalesLoadError message={snapshot.error} retry={refresh} />}

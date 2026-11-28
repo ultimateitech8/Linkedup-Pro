@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { recordCompanyView } from './analytics-events.js';
 import { db } from './database.js';
 import { jobFields } from './jobs-query.js';
+import { verifiedCompany } from './company-verification.js';
 import { listCompanyPosts } from './posts.js';
 import type { Cover } from './publication-cover.js';
 import { notifyMember } from './realtime.js';
@@ -13,6 +14,7 @@ type ImageInput = { file?: Cover; alt: string; remove: boolean };
 export type CompanyInput = {
   name: string; description: string; industry: string; size: string; headquarters: string; locations: string[];
   workplace: string; website: string; culture: string; ctaLabel: string; ctaUrl: string; logo: ImageInput; banner: ImageInput;
+  publiclyListed?: boolean;
 };
 export type PageInput = { kind: 'Product' | 'Showcase'; title: string; description: string; url: string };
 export type MembershipDecision = 'approve' | 'decline' | 'promote' | 'demote' | 'transfer' | 'remove';
@@ -21,8 +23,8 @@ const role = "CASE WHEN c.owner_id=$1 THEN 'owner' ELSE COALESCE(member.role,'no
 const viewer = 'LEFT JOIN company_members member ON member.company_id=c.id AND member.user_id=$1';
 const summary = `
   SELECT c.id,c.name,c.description,c.industry,c.size,c.headquarters,c.locations,c.workplace,c.website,c.culture,
-    c.cta_label AS "ctaLabel",c.cta_url AS "ctaUrl",c.updated_at AS "updatedAt",
-    c.logo IS NOT NULL AS "hasLogo",c.logo_alt AS "logoAlt",c.banner IS NOT NULL AS "hasBanner",c.banner_alt AS "bannerAlt",
+    c.cta_label AS "ctaLabel",c.cta_url AS "ctaUrl",c.updated_at AS "updatedAt",c.publicly_listed AS "publiclyListed",
+    c.logo IS NOT NULL AS "hasLogo",c.logo_alt AS "logoAlt",c.banner IS NOT NULL AS "hasBanner",c.banner_alt AS "bannerAlt",${verifiedCompany} AS verified,
     ${role} AS role,
     EXISTS(SELECT 1 FROM company_followers f WHERE f.company_id=c.id AND f.user_id=$1) AS following,
     (SELECT count(*)::int FROM company_followers f WHERE f.company_id=c.id) AS "followerCount",
@@ -72,12 +74,12 @@ export async function createCompany(member: string, input: CompanyInput) {
   return (await db.query<{ id: number }>(
     `WITH created AS (
        INSERT INTO professional_companies(owner_id,name,description,industry,size,headquarters,locations,workplace,
-         website,culture,cta_label,cta_url,logo_alt,banner_alt,logo,logo_type,banner,banner_type)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id
+         website,culture,cta_label,cta_url,logo_alt,banner_alt,logo,logo_type,banner,banner_type,publicly_listed)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id
      ), joined AS (
        INSERT INTO company_members(company_id,user_id,role) SELECT id,$1,'admin' FROM created
      ) SELECT id FROM created`, [member, ...profileValues(input), input.logo.file?.content ?? null, input.logo.file?.mime ?? null,
-      input.banner.file?.content ?? null, input.banner.file?.mime ?? null]
+      input.banner.file?.content ?? null, input.banner.file?.mime ?? null, input.publiclyListed ?? false]
   )).rows[0];
 }
 
@@ -90,9 +92,11 @@ export async function editCompany(member: string, id: number, fields: CompanyInp
         logo=CASE WHEN $15 THEN NULL WHEN $16::bytea IS NOT NULL THEN $16 ELSE logo END,
         logo_type=CASE WHEN $15 THEN NULL WHEN $17::text IS NOT NULL THEN $17 ELSE logo_type END,
         banner=CASE WHEN $18 THEN NULL WHEN $19::bytea IS NOT NULL THEN $19 ELSE banner END,
-        banner_type=CASE WHEN $18 THEN NULL WHEN $20::text IS NOT NULL THEN $20 ELSE banner_type END
+        banner_type=CASE WHEN $18 THEN NULL WHEN $20::text IS NOT NULL THEN $20 ELSE banner_type END,
+        publicly_listed=COALESCE($21,publicly_listed)
       WHERE id=$1`, [id, ...profileValues(fields), fields.logo.remove, fields.logo.file?.content ?? null, fields.logo.file?.mime ?? null,
-      fields.banner.remove, fields.banner.file?.content ?? null, fields.banner.file?.mime ?? null]);
+      fields.banner.remove, fields.banner.file?.content ?? null, fields.banner.file?.mime ?? null, fields.publiclyListed ?? null]);
+    await client.query('DELETE FROM company_verifications WHERE company_id=$1 AND website IS DISTINCT FROM $2',[id,fields.website || null]);
   });
   return { id };
 }
@@ -103,7 +107,7 @@ export async function viewCompany(member: string, id: number) {
   const manage = isAdmin(company.role);
   const [posts, jobs, team, pages, requests, stats, hidden] = await Promise.all([
     listCompanyPosts(member, id),
-    db.query(`SELECT ${jobFields} FROM jobs j WHERE j.company_id=$2 AND NOT j.closed ORDER BY j.created_at DESC LIMIT 100`, [member, id]),
+    db.query(`SELECT ${jobFields} FROM jobs j WHERE j.company_id=$2 AND NOT j.closed AND j.moderation_hidden_at IS NULL ORDER BY j.created_at DESC LIMIT 100`, [member, id]),
     db.query(`SELECT u.id,u.name,u.image,COALESCE(p.headline,'') AS headline,
       CASE WHEN c.owner_id=u.id THEN 'owner' ELSE m.role END AS role
       FROM company_members m JOIN professional_companies c ON c.id=m.company_id JOIN "user" u ON u.id=m.user_id
@@ -115,7 +119,7 @@ export async function viewCompany(member: string, id: number) {
         WHERE m.company_id=$1 AND m.role='requested' ORDER BY m.requested_at,u.id LIMIT 100`, [id]) : null,
     manage ? db.query(`SELECT
       (SELECT count(*)::int FROM company_visits WHERE company_id=$1) AS "visitorCount",
-      (SELECT count(*)::int FROM jobs WHERE company_id=$1 AND NOT closed) AS "openJobs",
+      (SELECT count(*)::int FROM jobs WHERE company_id=$1 AND NOT closed AND moderation_hidden_at IS NULL) AS "openJobs",
       (SELECT count(*)::int FROM posts WHERE company_id=$1 AND hidden_at IS NULL AND company_hidden_at IS NULL) AS "updateCount"`, [id]) :
       recordCompanyView(member, id),
     manage ? db.query(`SELECT id,body FROM posts WHERE company_id=$1 AND company_hidden_at IS NOT NULL AND hidden_at IS NULL
@@ -126,9 +130,10 @@ export async function viewCompany(member: string, id: number) {
     hidden: hidden?.rows ?? [] };
 }
 
-export async function companyImage(id: number, kind: BrandKind) {
+export async function companyImage(id: number, kind: BrandKind, publicOnly = false) {
   const image = (await db.query<{ content: Buffer; mime: string }>(
-    `SELECT ${kind} AS content,${kind}_type AS mime FROM professional_companies WHERE id=$1 AND ${kind} IS NOT NULL`, [id]
+    `SELECT ${kind} AS content,${kind}_type AS mime FROM professional_companies
+     WHERE id=$1 AND ${kind} IS NOT NULL AND (NOT $2 OR publicly_listed)`, [id, publicOnly]
   )).rows[0];
   if (!image) throw new NotFoundException('This image is unavailable.');
   return image;

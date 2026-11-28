@@ -1,12 +1,22 @@
+export type OnboardingStatus = 'pending' | 'deferred' | 'complete';
+
 export type Person = {
   id: string; name: string; image: string | null; headline: string;
   location: string; about: string; skills: string[];
   connection: 'connected' | 'sent' | 'received' | 'none';
 };
-export type Me = Person & { email: string; connections: number; aiAvailable: boolean; isModerator: boolean; isLearningInstructor: boolean; twoFactorEnabled: boolean };
+export type Me = Person & { email: string; connections: number; aiAvailable: boolean; isModerator: boolean; isPlatformAdmin: boolean; isLearningInstructor: boolean;
+  twoFactorEnabled: boolean; publicProfile: boolean; publicSections: string[]; publicSlug: string | null; hasBanner: boolean; discoverableForHiring: boolean;
+  onboardingStatus?: OnboardingStatus };
 export type CompanyBrand = { id: number; name: string; hasLogo: boolean; updatedAt: string };
 export type Post = {
   id: number; author: Person; body: string; image?: string; createdAt: string;
+  audience?: 'members' | 'connections'; editedAt?: string | null; link?: string | null; video?: string | null; celebration?: string | null;
+  attachments?: { id: number; filename: string; mime: string; alt: string }[];
+  poll?: { question: string; options: string[]; closesAt: string; choice: number | null; counts: number[] | null; closed: boolean } | null;
+  sharedJob?: { id: number; title: string; company: string; closed: boolean } | null;
+  mentionedMembers?: { id: string; name: string }[];
+  mentionedCompanies?: { id: number; name: string }[];
   groupId?: number | null; groupName?: string | null; topic?: string | null; canParticipate?: boolean;
   eventId?: number | null; eventTitle?: string | null;
   company?: CompanyBrand | null; followsCompany?: boolean; canManageCompany?: boolean;
@@ -17,29 +27,35 @@ export type Job = {
   id: number; ownerId: string; title: string; company: string; location: string; workMode: string;
   companyId: number | null; canManage: boolean;
   employmentType: string; salary: string; description: string; requiredSkills: string[]; responseDate?: string;
-  color: string; saved: boolean; closed: boolean; createdAt: string;
+  color: string; saved: boolean; closed: boolean; createdAt: string; publiclyListed: boolean;
+  screeningQuestions: string[]; applyUrl: string | null; experienceLevel: string | null; salaryMin: number | null;
+  salaryCurrency: string | null; matchedSkills?: number; hiddenByModeration?: boolean;
 };
 export type Project = {
   id: number; title: string; contribution: string; url?: string; isPublic: boolean;
   verifiedAt?: string; verifierId?: string; verifier?: string;
 };
 export type Resume = { id: number; resumeUrl?: string | null; resumeFileName?: string | null };
+export type ScreeningAnswer = { question: string; answer: string };
 export type Application = Resume & {
   id: number; jobId: number; title: string; company: string;
   timeline: { status: string; createdAt: string }[];
+  screeningAnswers: ScreeningAnswer[];
 };
-export type Hiring = Resume & { jobId: number; applicant: string; note: string; status: string;
+export type Hiring = Resume & { jobId: number; applicantId: string; applicant: string; note: string; status: string; screeningAnswers: ScreeningAnswer[];
   project?: { title: string; contribution: string; url?: string; verified: boolean };
 };
-export type Notification = { id: number; message: string; category: string; seen: boolean; createdAt: string; articleId?: number | null; companyId?: number | null; serviceRequestId?: number | null };
+export type Notification = { id: number; message: string; category: string; seen: boolean; createdAt: string; articleId?: number | null;
+  companyId?: number | null; serviceRequestId?: number | null; postId?: number | null; threadId?: number | null; jobId?: number | null };
 export type Message = { id: number; sender: string; recipient: string; body: string; createdAt: string };
-export type AccessOptions = { demoMode: boolean; emailEnabled: boolean; inviteOnly: boolean };
+export type LoginProvider = 'google' | 'apple';
+export type AccessOptions = { demoMode: boolean; emailEnabled: boolean; inviteOnly: boolean; loginProviders?: LoginProvider[] };
 export type Dashboard = AccessOptions & {
   me: Me; posts: Post[]; people: Person[]; jobs: Job[]; projects: Project[];
   applications: Application[]; hiring: Hiring[]; notifications: Notification[]; messages: Message[];
   pendingProjects: (Project & { owner: string })[];
 };
-export type View = 'home' | 'network' | 'jobs' | 'companies' | 'groups' | 'events' | 'publications' | 'learning' | 'services' | 'sales' | 'advertising' | 'analytics' | 'ai' | 'messages' | 'saved' | 'profile' | 'settings' | 'moderation';
+export type View = 'home' | 'network' | 'jobs' | 'companies' | 'groups' | 'events' | 'publications' | 'learning' | 'services' | 'sales' | 'advertising' | 'analytics' | 'ai' | 'billing' | 'games' | 'messages' | 'saved' | 'profile' | 'settings' | 'moderation' | 'admin';
 export type Action = (path: string, body?: object, success?: string, method?: string) => Promise<boolean>;
 
 export class RequestError extends Error {

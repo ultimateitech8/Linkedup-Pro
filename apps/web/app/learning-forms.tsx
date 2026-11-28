@@ -53,7 +53,8 @@ export function CourseForm({ draft, close, saved }: { draft?: CourseDetail; clos
       } : null
     }));
     const body = { title: get('title'), description: get('description'), category: get('category'),
-      level: get('level'), skills: get('skills').split(',').map((skill) => skill.trim()).filter(Boolean), lessons };
+      level: get('level'), skills: get('skills').split(',').map((skill) => skill.trim()).filter(Boolean),
+      premiumOnly: get('courseAccess') === 'premium', lessons };
     try {
       const result = await api<{ id: number }>(draft ? `learning/courses/${draft.id}` : 'learning/courses', {
         method: draft ? 'PATCH' : 'POST', body: JSON.stringify(body)
@@ -77,6 +78,9 @@ export function CourseForm({ draft, close, saved }: { draft?: CourseDetail; clos
         <label>Difficulty<select name="level" defaultValue={draft?.level ?? levels[0]}>{levels.map((level) => <option key={level}>{level}</option>)}</select></label>
       </div>
       <label>Skills <small>Up to 8, separated with commas</small><input name="skills" defaultValue={draft?.skills.join(', ')} maxLength={336} /></label>
+      <label>Course access<select name="courseAccess" defaultValue={draft?.premiumOnly ? 'premium' : 'free'}>
+        <option value="free">All members</option><option value="premium">Plans with Premium learning</option>
+      </select></label>
       {keys.map((key, index) => <LessonFields key={key} number={key} position={index + 1} value={draft?.draftLessons?.[key]}
         remove={keys.length > 1 ? () => setKeys(keys.filter((item) => item !== key)) : undefined} />)}
       {keys.length < 16 && <button type="button" className="button secondary learning-add" onClick={() => {

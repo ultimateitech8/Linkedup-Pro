@@ -5,6 +5,7 @@ export type CompanyPage = CompanyBrand & {
   description: string; industry: string; size: string; headquarters: string; locations: string[];
   workplace: string; website: string | null; culture: string; ctaLabel: string | null; ctaUrl: string | null;
   logoAlt: string; hasBanner: boolean; bannerAlt: string;
+  publiclyListed: boolean; verified: boolean;
   role: CompanyRole; following: boolean; followerCount: number; employeeCount: number;
 };
 export type Showcase = { id: number; kind: 'Product' | 'Showcase'; title: string; description: string; url: string | null };

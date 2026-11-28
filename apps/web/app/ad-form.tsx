@@ -13,13 +13,14 @@ function inputTime(value?: string | null) {
 }
 
 export function AdCampaignForm({ companies, campaign, initial, close, saved }: {
-  companies: AdCompany[]; campaign?: AdCampaign; initial?: { companyId?: number; postId?: number };
+  companies: AdCompany[]; campaign?: AdCampaign; initial?: { companyId?: number; postId?: number; jobId?: number };
   close: () => void; saved: (id: number) => void;
 }) {
   const [companyId, setCompanyId] = useState(campaign?.companyId ?? initial?.companyId ?? companies[0]?.id);
-  const [format, setFormat] = useState<AdFormat>(campaign?.format ?? 'Sponsored post');
-  const [objective, setObjective] = useState<AdObjective>(campaign?.objective ?? 'company');
+  const [format, setFormat] = useState<AdFormat>(campaign?.format ?? (initial?.jobId ? 'Text' : 'Sponsored post'));
+  const [objective, setObjective] = useState<AdObjective>(campaign?.objective ?? (initial?.jobId ? 'job' : 'company'));
   const [postId, setPostId] = useState(campaign?.postId ?? initial?.postId ?? 0);
+  const [jobId, setJobId] = useState(campaign?.jobId ?? initial?.jobId ?? 0);
   const [image, setImage] = useState<CoverSelection>({ file: null, alt: campaign?.imageAlt ?? '', remove: false });
   const [fieldError, setFieldError] = useState('');
   const { busy, error, save } = useApiMutation();
@@ -27,9 +28,13 @@ export function AdCampaignForm({ companies, campaign, initial, close, saved }: {
     companyId && format === 'Sponsored post' ? `advertising/companies/${companyId}/posts` : null
   );
   const posts = sources && 'data' in sources ? sources.data : [];
+  const { snapshot: openJobs } = useApiResource<{ id: number; title: string }[]>(
+    companyId && objective === 'job' ? `advertising/companies/${companyId}/jobs` : null);
+  const jobs = openJobs && 'data' in openJobs ? openJobs.data : [];
   const selected = posts.find((post) => post.id === postId);
   const imageUrl = campaign?.hasImage ? '/api/' + campaignPath(campaign.id) + '/image' : undefined;
-  const canSave = !!companyId && (format !== 'Sponsored post' || !!selected);
+  const canSave = !!companyId && (format !== 'Sponsored post' || !!selected)
+    && (objective !== 'job' || jobs.some((job) => job.id===jobId));
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -43,6 +48,7 @@ export function AdCampaignForm({ companies, campaign, initial, close, saved }: {
     body.set('payload', JSON.stringify({
       companyId, name: get('name'), format, postId: format === 'Sponsored post' ? postId : null,
       headline: get('headline'), body: get('body'), imageAlt: image.alt, objective, destination: get('destination'),
+      jobId: objective === 'job' ? jobId : null,
       buttonLabel: get('buttonLabel'),
       targetLocation: get('targetLocation'), targetSkills: get('targetSkills').split(',').map((skill) => skill.trim()).filter(Boolean),
       followersOnly: fields.has('followersOnly'), budget: Number(get('budget')),
@@ -60,7 +66,7 @@ export function AdCampaignForm({ companies, campaign, initial, close, saved }: {
         <legend>Creative</legend>
         <div className="field-grid">
           <label>Company page<select value={companyId ?? ''} disabled={!!campaign} onChange={(event) => {
-            setCompanyId(Number(event.target.value)); setPostId(0);
+            setCompanyId(Number(event.target.value)); setPostId(0); setJobId(0);
           }}>{companies.map((company) => <option value={company.id} key={company.id}>{company.name}</option>)}</select></label>
           <label>Campaign name<input name="name" defaultValue={campaign?.name} maxLength={100} required /></label>
         </div>
@@ -84,12 +90,19 @@ export function AdCampaignForm({ companies, campaign, initial, close, saved }: {
       <fieldset className="ad-section">
         <legend>Call to action</legend>
         <div className="field-grid">
-          <label>Objective<select value={objective} onChange={(event) => setObjective(event.target.value as AdObjective)}>
+          <label>Objective<select aria-label="Objective" value={objective} onChange={(event) => setObjective(event.target.value as AdObjective)}>
             {Object.entries(adObjectives).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
-          <label>Button label<input name="buttonLabel" defaultValue={campaign?.buttonLabel ?? 'Learn more'} maxLength={30} required /></label>
+          <label>Button label<input name="buttonLabel" defaultValue={campaign?.buttonLabel ?? (initial?.jobId ? 'View job' : 'Learn more')} maxLength={30} required /></label>
         </div>
         {objective === 'website' && <label>HTTPS destination<input type="url" name="destination" defaultValue={campaign?.destination ?? ''} maxLength={2048} required placeholder="https://example.com/" /></label>}
+        {objective === 'job' && <>
+          <label>Open job<select aria-label="Open job" required value={jobId || ''} onChange={(event) => setJobId(Number(event.target.value))}>
+            <option value="">Choose an open listing</option>{jobs.map((job) => <option key={job.id} value={job.id}>{job.title}</option>)}
+          </select></label>
+          {openJobs && 'error' in openJobs && <p className="form-error" role="alert">{openJobs.error}</p>}
+          {openJobs && 'data' in openJobs && !jobs.length && <p className="muted">Publish a job for this company to promote it.</p>}
+        </>}
         {objective === 'lead' && <p className="muted">Members can choose to share their account name, email, and an optional message with your company.</p>}
       </fieldset>
       <fieldset className="ad-section">

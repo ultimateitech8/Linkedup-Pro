@@ -6,6 +6,7 @@ import { Empty } from './components';
 import { api, type Me } from './data';
 import { categories, certificateHref, courseHref, issueDate, type Catalog, type Certificate, type CertificateDetail, type Course, type CourseDetail, type CourseLesson, type LearningPath } from './learning-data';
 import { CourseForm, PathForm } from './learning-forms';
+import { PlanNotice } from './plan-access';
 import { FilterTabs } from './views';
 import { YouTubeVideo } from './youtube-video';
 
@@ -57,6 +58,7 @@ function CourseCard({ course, recommended }: { course: Course; recommended?: boo
     <p className="muted">{course.description}</p>
     <p className="learning-card-meta"><span>{course.level}</span><span><Clock3 size={15} /> {course.minutes} min</span></p>
     {recommended && <span className="status violet">Matches your profile skills</span>}
+    {course.premiumOnly && <span className="status violet">Premium course</span>}
     {course.enrolled && <Progress total={course.lessonCount} completed={course.completedLessons?.length ?? 0} />}
     {!course.publishedAt && <span className="status violet">Draft</span>}
     {course.certificateId && <a className="text-link" href={certificateHref(course.certificateId)}>View certificate</a>}
@@ -194,12 +196,14 @@ function ViewCourse({ id }: { id: number }) {
       return result;
     } catch (failure) {
       setError((failure as Error).message);
+      refresh();
     } finally {
       setBusy(false);
     }
   }
 
   const course = snapshot?.data;
+  const classroom = course?.enrolled && !course.locked;
   const completed = course?.completedLessons ?? [];
   const lesson = course?.lessons.find((item) => item.number === selected) ??
     course?.lessons.find((item) => !completed.includes(item.number)) ?? course?.lessons[0];
@@ -212,7 +216,8 @@ function ViewCourse({ id }: { id: number }) {
     {course && <>
       <section className="card content-card learning-detail">
         <div className="learning-card-heading"><CategoryMark category={course.category} /><span>{course.category} · {course.level}</span>
-          {draft && <span className="status violet">Draft</span>}</div>
+          {draft && <span className="status violet">Draft</span>}
+          {course.premiumOnly && <span className="status violet">Premium course</span>}</div>
         <h1>{course.title}</h1>
         <p className="learning-notes">{course.description}</p>
         <p className="learning-meta">With {course.instructor} · {course.lessonCount} {course.lessonCount === 1 ? 'lesson' : 'lessons'} · {course.minutes} min</p>
@@ -223,7 +228,7 @@ function ViewCourse({ id }: { id: number }) {
             <button className="button secondary" disabled={busy || edit} onClick={() => { setEdit(true); setConfirmPublish(false); }}><Pencil size={16} /> Edit draft</button>
             <button className="button primary" disabled={busy || edit} onClick={() => setConfirmPublish(true)}>Publish course</button>
           </> : <>
-            {!course.enrolled && <button className="button primary" disabled={busy} onClick={() => void submit('enroll')}>Enroll in course</button>}
+            {!course.enrolled && !course.locked && <button className="button primary" disabled={busy} onClick={() => void submit('enroll')}>Enroll in course</button>}
             <button className="button secondary" disabled={busy} aria-pressed={course.saved}
               onClick={() => void submit('bookmark', { active: !course.saved })}>
               <Bookmark size={17} fill={course.saved ? 'currentColor' : 'none'} /> {course.saved ? 'Saved course' : 'Save course'}
@@ -240,20 +245,23 @@ function ViewCourse({ id }: { id: number }) {
         </div>}
         {error && <p className="dialog-error" role="alert">{error}</p>}
       </section>
+      {course.locked && <PlanNotice>{course.enrolled
+        ? 'Your course progress is saved. A plan with Premium learning lets you resume the lessons.'
+        : 'You can preview the outline here. Enroll and open lessons with a plan that includes Premium learning.'}</PlanNotice>}
       {edit && draft ? <CourseForm draft={course} close={() => setEdit(false)} saved={() => { setEdit(false); refresh(); }} /> :
-        <div className={course.enrolled ? 'learning-classroom' : ''}>
+        <div className={classroom ? 'learning-classroom' : ''}>
           <section className="card content-card learning-outline">
             <h2>Course outline</h2>
             <ol>{course.lessons.map((item) => {
               const done = completed.includes(item.number);
               const Icon = done ? Check : item.video ? CirclePlay : BookOpen;
               const title = <><Icon size={18} /><span>{item.title}</span><small>{item.minutes} min</small></>;
-              return <li key={item.number}>{course.enrolled
+              return <li key={item.number}>{classroom
                 ? <button aria-current={item.number === lesson?.number ? 'step' : undefined} onClick={() => setSelected(item.number)}>{title}</button>
                 : <div>{title}</div>}</li>;
             })}</ol>
           </section>
-          {course.enrolled && lesson && <LessonPlayer key={lesson.number} lesson={lesson} busy={busy} done={completed.includes(lesson.number)}
+          {classroom && lesson && <LessonPlayer key={lesson.number} lesson={lesson} busy={busy} done={completed.includes(lesson.number)}
             complete={async (answer) => {
               setSelected(lesson.number);
               return (await submit<{ passed: boolean }>(`lessons/${lesson.number}/complete`, { answer }))?.passed;

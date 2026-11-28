@@ -6,6 +6,7 @@ import { useApiResource } from './api-resource';
 import { CampaignReport, CompanyReport, HiringReport } from './analytics-business';
 import { dateRanges, shortDate, type AnalyticsDays, type CampaignActivity, type CompanyActivity, type HiringActivity, type PersonalAnalytics, type Range } from './analytics-data';
 import { PersonalReport } from './analytics-personal';
+import { PlanNotice } from './plan-access';
 import { FilterTabs } from './views';
 
 const reports = { personal: 'Profile & content', companies: 'Companies', hiring: 'Hiring', campaigns: 'Campaigns' } as const;
@@ -29,6 +30,9 @@ export function AnalyticsView() {
   const [tab, setTab] = useState<ReportKey>('personal');
   const [days, setDays] = useState<AnalyticsDays>(30);
   const [revision, setRevision] = useState(0);
+  const { snapshot: access } = useApiResource<Record<ReportKey, 'all' | 'companies' | 'none'>>('analytics/access', revision, true);
+  const scope = access && 'data' in access ? access.data[tab] : 'none';
+  const selectedDays = days === 90 && scope === 'none' ? 30 : days;
   useEffect(() => {
     const read = () => {
       if (window.location.hash.split('?')[0] !== '#analytics') return;
@@ -51,23 +55,26 @@ export function AnalyticsView() {
         window.location.hash = key === 'personal' ? 'analytics' : `analytics?tab=${key}`;
       }} />
       <div className="analytics-range-tools">
-        <label><span>Date range</span><select value={days} onChange={(event) => setDays(Number(event.target.value) as AnalyticsDays)}>
-          {dateRanges.map((value) => <option value={value} key={value}>Last {value} days</option>)}
+        <label><span>Date range</span><select value={selectedDays} onChange={(event) => setDays(Number(event.target.value) as AnalyticsDays)}>
+          {dateRanges.map((value) => <option value={value} disabled={value === 90 && scope === 'none'} key={value}>Last {value} days</option>)}
         </select></label>
         <button className="button secondary" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={16} /> Refresh</button>
       </div>
     </div>
-    {tab === 'personal' && <Report<PersonalAnalytics> name={tab} days={days} revision={revision} render={(data) => <PersonalReport report={data} />} />}
-    {tab === 'companies' && <Report<{ range: Range; trackingSince: string; companies: CompanyActivity[] }> name={tab} days={days} revision={revision}
+    {access && 'data' in access && scope === 'none' && <PlanNotice>This report includes up to 30 days. Select a plan with 90-day reporting for a longer view.</PlanNotice>}
+    {access && 'error' in access && <p className="muted" role="status">Extended report access couldn’t be verified. Refresh to try again.</p>}
+    {scope === 'companies' && selectedDays === 90 && <p className="muted">This report covers only the Premium Company Pages you manage.</p>}
+    {tab === 'personal' && <Report<PersonalAnalytics> name={tab} days={selectedDays} revision={revision} render={(data) => <PersonalReport report={data} />} />}
+    {tab === 'companies' && <Report<{ range: Range; trackingSince: string; companies: CompanyActivity[] }> name={tab} days={selectedDays} revision={revision}
       render={(data) => <>
         {data.companies.length > 0 && data.range.from < data.trackingSince && <p className="analytics-meta">
           Dated tracking for company visits, update impressions, and new followers began on {shortDate(data.trackingSince)}.
         </p>}
         <CompanyReport companies={data.companies} />
       </>} />}
-    {tab === 'hiring' && <Report<{ range: Range; jobs: HiringActivity[] }> name={tab} days={days} revision={revision}
+    {tab === 'hiring' && <Report<{ range: Range; jobs: HiringActivity[] }> name={tab} days={selectedDays} revision={revision}
       render={(data) => <HiringReport jobs={data.jobs} />} />}
-    {tab === 'campaigns' && <Report<{ range: Range; campaigns: CampaignActivity[] }> name={tab} days={days} revision={revision}
+    {tab === 'campaigns' && <Report<{ range: Range; campaigns: CampaignActivity[] }> name={tab} days={selectedDays} revision={revision}
       render={(data) => <CampaignReport campaigns={data.campaigns} />} />}
   </div>;
 }

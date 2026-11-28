@@ -19,7 +19,34 @@ DATABASE_URL=postgres://linkedup:linkedup@127.0.0.1:55433/linkedup npm run dev
 
 With an existing PostgreSQL installation, create a database for the app and use its connection string as `DATABASE_URL`.
 
-Open [http://localhost:3000](http://localhost:3000). Development opens the demo as Alex Morgan. Use **Demo workspace** in the sidebar, or **Settings** on mobile, to switch to Maya for project verification and moderation or Jordan to manage Forma's job and download a candidate's résumé. To try registration, sign out and choose **Create an account**.
+Open [http://localhost:3000](http://localhost:3000) to browse the public homepage. Choose **Sign in → Open demo workspace** to continue as Alex Morgan. Use **Demo workspace** in the sidebar, or **Settings** on mobile, to switch to Maya for project verification or Jordan to manage Forma's job and download a candidate’s résumé. To try registration, sign out and choose **Join now**.
+
+Open [the administration portal](http://localhost:3000/admin) for staff workflows. In development, a signed-out visitor can select **Open demo admin account** to sign in as Maya. On the first visit, follow **Open account settings → Set up two-step verification**, then return to **Administration**. Staff sessions need a verified authenticator or recovery code. A session created before enrollment or through a remembered device requires a new sign-in with verification.
+
+Visitors can search the public Jobs and Companies directories and share detail links. In a job’s details, a hiring manager can enable **List this job on the public Jobs page**. Company admins can enable **Publish this company page to visitors** in the company editor. Existing listings and Pages require opt-in. Members can publish a shareable profile and select its sections in **Settings → Public profile**.
+
+In **My profile**, choose **Add profile section** for work and education, credentials, volunteering, awards, languages, career breaks, featured links, and translations. **Profile details and photos** lets you manage your photo, banner, contact details, career status, and public address. Accepted connections can endorse listed skills and submit recommendations for your approval. Use **Settings → Public profile** to decide which sections guests can see.
+
+The **Home feed** composer supports text, photos, a photo carousel, a PDF, YouTube, polls, job listings, celebrations, links, and mentions. Attachments accept up to 5 MB per file. Mentions notify members who can read the post. Choose **Connections only** to limit the audience. **Scheduled posts** lets you reschedule or cancel before publication. The API checks for due posts every 10 seconds and publishes any overdue posts after a restart. Search the feed by keyword or hashtag, and use the post menu to edit your own posts or copy a link.
+
+Open **Messages** to find direct chats, group chats, message requests, and archived conversations. You can search messages, attach images, GIFs, PDFs, and audio up to 5 MB, record a voice note with microphone access, and react, forward, edit, or delete messages. Conversation members can see typing indicators and read receipts. Muting silences in-app message notifications for that conversation. Eligible Premium plans include a monthly InMail allowance. The recipient can accept or decline the first message before the sender can follow up. Moderators can review reported messages under **Administration → Posts and messages → Message reports**.
+
+Open **Jobs → Explore** to search listings or create a matching job alert. To follow new roles at a particular company, open one of its listings and choose **Alert me about company jobs**. An alert creates one in-app notification per matching job. In **Manage jobs**, edit listings, add up to six screening questions, update the applicant pipeline, write team-only notes, message applicants, and export applicant data as CSV. Listings can collect applications directly or link to the employer’s application site. **Find candidates** and **Talent pool** use profiles that opted in under **Settings → Recruiter discovery**. With OpenAI configured, a hiring manager can turn a search brief into editable keyword, skill, and location filters. Company listings can be promoted in the feed through **Promote listing**, which uses the impression budget in Campaigns.
+
+Open **Settings → Connected apps** to issue and revoke tokens for external tools. CRM tokens read saved leads and accounts for the member who issued them. ATS tokens belong to a company Page and can read application summaries and update application stages while their issuer still manages the Page. Tokens are displayed once, stored as hashes, and expire on the selected date.
+
+Use the bearer token in the `Authorization` header. The API endpoints below return `items` and a `next` cursor. A null cursor means you reached the end.
+
+| Endpoint | Access |
+| --- | --- |
+| `GET /api/integrations/v1/crm/leads?offset=0` | Saved leads and their pipeline stages |
+| `GET /api/integrations/v1/crm/accounts?offset=0` | Saved company accounts |
+| `GET /api/integrations/v1/ats/applications?after=0` | Company application summaries. Use `job` to filter by job ID. |
+| `PATCH /api/integrations/v1/ats/applications/:id` | Send `{"status":"Interview","version":123}` with the version from the application. A `409` means the application changed. Fetch its latest version before retrying. |
+
+Use **Companies → Manage → Company verification** to generate a DNS TXT challenge for the listed website. Add the record at the domain’s DNS provider, then select **Verify DNS record**. Verified domains are displayed on company pages. Updating the website clears verification.
+
+Use **Settings → Account data** to download your account, profile, authored content, activity, and file metadata in JSON. Download files from their original pages. Account deletion requires your current password and, when SMTP is configured, confirmation by email. Company owners can transfer ownership in the company’s **People** tab before deletion. Members with personal subscriptions or open Premium checkouts settle them in **Premium** first.
 
 Run `npm run typecheck` or `npm run build` from the project root. Set `DEMO_MODE=false` when using development mode without demo accounts.
 
@@ -41,13 +68,15 @@ Open **Sales** from the sidebar or **More** on mobile. As Alex, save Maya as a l
 
 Open **Campaigns** as Jordan to create a Forma campaign, or choose **Promote update** in the menu on a company post. Campaigns can run immediately or on a schedule. The impression budget is the maximum number of feed deliveries, and each member can receive a campaign once per UTC day. Use Alex to see a matching campaign on Home and try its call to action. For lead campaigns, contact information is shared with company admins only after the member submits the consent form. Reports include impressions, reach, CTA clicks, and submitted leads.
 
-Open **Analytics** from the sidebar or **More** on mobile. Use the 7-, 30-, or 90-day range for your profile, posts, articles, newsletters, company pages, hiring pipeline, and campaigns. Visit Maya’s profile or open an article as Alex, then switch to Maya to see the activity. Profile views, search appearances, and post, article, and company-page activity count once per member and item per UTC day. These dated counters start with the analytics migration. Existing hiring and campaign records are included by their original dates. Company and hiring reports follow current management permissions.
+Open **Analytics** from the sidebar or **More** on mobile. All members can use the 7- and 30-day ranges. Eligible plans add 90-day reports. Visit Maya’s profile or open an article as Alex, then switch to Maya to see the activity. Profile views, search appearances, and post, article, and company-page activity count once per member and item per UTC day. These dated counters start with the analytics migration. Existing hiring and campaign records are included by their original dates. Company and hiring reports follow current management permissions.
 
 Open **AI Assistant** from the sidebar or **More** on mobile. The **Job fit** tab compares your profile skills with the employer’s listed requirements directly in Linkedup Pro. As Alex, try Forma’s Senior Product Designer listing. Job managers can add or edit a listing’s required skills. With OpenAI configured, the assistant can also draft or proofread text, write hiring descriptions, provide career and job-preparation guidance, and search actual open listings from a plain-language request.
 
-Enable generation with a server-side `OPENAI_API_KEY` in `.env` and restart the API. `OPENAI_MODEL` defaults to `gpt-5.4-mini`. `AI_DAILY_LIMIT` limits provider requests per member per UTC day and defaults to 12. A generation request sends the text shown in the AI tool to OpenAI. Job-preparation requests send the selected listing and the member’s profile skills. The application stores daily usage counts in PostgreSQL. AI suggestions enter a composer when a member applies them, and existing save, publish, or send actions handle the resulting text.
+Enable generation with a server-side `OPENAI_API_KEY` in `.env` and restart the API. `OPENAI_MODEL` defaults to `gpt-5.4-mini`. `AI_FREE_DAILY_LIMIT` defaults to 3 requests per member per UTC day. Plans with expanded AI access use `AI_DAILY_LIMIT`, which defaults to 12 and caps all plans. A generation request sends the text shown in the AI tool to OpenAI. Job-preparation requests send the selected listing and the member’s profile skills. The application stores daily usage counts in PostgreSQL. AI suggestions enter a composer when a member applies them, and existing save, publish, or send actions handle the resulting text.
 
 [OpenAI API setup](https://developers.openai.com/api/docs/quickstart) and [provider data controls](https://developers.openai.com/api/docs/guides/your-data) describe the provider account setup and handling of API requests.
+
+Open **Daily Games** from the sidebar or **More** on mobile. **Handoff Order** uses clues to arrange six tasks. **Portfolio Mix** asks you to select one proposal per team and match two totals. Both puzzles reset at midnight UTC. Each round allows five attempts. A first-try solve earns 1,000 points, and each extra attempt costs 150. **Stats** shows streaks and recent scores. Enable **Show my scores to connections** to join their daily leaderboards. Finished results can be copied with a play link or opened in the feed composer for sharing.
 
 To try verification and password recovery locally, set the SMTP variables from `.env.example` and start the app with `DEMO_MODE=false`. A local development mail catcher can use port 1025. With no SMTP configured, the local demo still supports sign-in and registration.
 
@@ -58,6 +87,8 @@ Copy `.env.example` to `.env` and set the site domain and HTTPS `APP_URL`. Gener
 - Set `SMTP_HOST`, `SMTP_PORT`, and `MAIL_FROM` for verification and password recovery. Use your provider's SMTP credentials if required. Production requires TLS, using implicit TLS on port 465 and STARTTLS on other ports.
 - Set `BETA_INVITE_EMAILS` to the comma-separated list of allowed registration addresses. The app verifies control of the invited address before granting access.
 - Set `MODERATOR_EMAILS` to the verified accounts that can review reports. Include them in the invitation list when they need to register.
+- Set `PLATFORM_ADMIN_EMAILS` for verified accounts that can manage member access and see subscription status and the audit log. Include these addresses in `BETA_INVITE_EMAILS` when invite-only registration is on. Staff open `/admin` and use their Linkedup Pro password and authenticator or recovery code. In local demo mode, Maya can exercise both roles.
+- Set `AD_REVIEW_REQUIRED=true` to send new campaign submissions to **Administration → Review queue** before they are delivered. Approved campaigns that require a payment start delivery after Stripe confirms it.
 - Set `LEARNING_INSTRUCTOR_EMAILS` to the comma-separated list of verified accounts that can publish Learning courses and paths. Include new instructors in `BETA_INVITE_EMAILS` so they can register.
 - Set `OPENAI_API_KEY` to enable AI generation. Compose passes the key to the API container. Job-fit comparisons work with the key blank.
 
@@ -67,9 +98,35 @@ docker compose up --build -d
 
 Caddy routes all browser traffic. PostgreSQL uses a private Compose volume. The API initializes tables at startup. Keep database backups off the VPS and test restoring them before accepting real member data. The production stack requires its own database and secret and starts with demo accounts disabled.
 
-Applicants can upload a PDF up to 5 MB or provide a résumé link. Uploaded files are stored in PostgreSQL, included in database backups, and downloadable by the applicant and listing owner. Moderators can dismiss reports, hide posts, and restore hidden posts from review history.
+Applicants can upload a PDF up to 5 MB or provide a résumé link. Uploaded files are stored in PostgreSQL, included in database backups, and downloadable by the applicant and listing managers. Moderators can dismiss reports, hide posts, and restore hidden posts from review history.
 
 After changing the invitation, moderator, or instructor lists, run `docker compose up -d api` to apply the new environment. The invitation list applies to new registrations. The moderator and instructor lists control access to the moderation dashboard and Instructor studio.
+
+Google and Apple sign-in are optional for existing accounts. Register the callback URLs `<APP_URL>/api/auth/callback/google` and `<APP_URL>/api/auth/callback/apple` with the corresponding provider. Set both client credentials for each enabled provider. Apple requires HTTPS. Members first link the same email address in **Settings → Sign-in and devices**. Staff and accounts using the Linkedup Pro authenticator sign in with their Linkedup Pro password. [Better Auth Google setup](https://better-auth.com/docs/authentication/google) · [Better Auth Apple setup](https://better-auth.com/docs/authentication/apple)
+
+### Advertising payments
+
+Set `STRIPE_AD_PACK_PRICE_ID` to an active one-time Stripe Price in the same environment as `STRIPE_SECRET_KEY`. Each unit covers 1,000 impressions. Checkout rounds up to the next whole pack. A signed webhook confirms payment before delivery. Register `checkout.session.completed`, `checkout.session.expired`, and `charge.refunded` on the existing `/api/billing/webhook` endpoint. Refunded payments stop delivery. Use your Stripe Dashboard to manage refunds. [Stripe Checkout payment fulfillment](https://docs.stripe.com/checkout/fulfillment)
+
+### Premium subscriptions
+
+Open **Premium** from the sidebar or **More** on mobile. **Settings → Billing history** opens recent invoices. Members can have one recurring personal plan. Each Page owner can manage a separate Premium Company Page subscription. Stripe hosts checkout and the customer portal. Linkedup Pro records subscription changes after verifying them with Stripe.
+
+1. Start with a Stripe sandbox. Create fixed monthly or annual recurring Prices and set `STRIPE_SECRET_KEY`. The supported keys in `STRIPE_PRICE_IDS` use a plan ID followed by `.month` or `.year`. Plan IDs are `career`, `business`, `all-in-one`, `sales`, `recruiter-lite`, `recruiter`, `learning`, and `company-page`. A configuration can include just the prices you want to offer. The following example uses placeholder IDs.
+
+   ```dotenv
+   STRIPE_PRICE_IDS='{"career.month":"price_yourMonthlyId","career.year":"price_yourAnnualId","company-page.month":"price_yourCompanyId"}'
+   ```
+
+2. Register a Stripe webhook for **`https://<your-domain>/api/billing/webhook`** and set `STRIPE_WEBHOOK_SECRET` to that endpoint’s signing secret. Choose snapshot events `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, and `customer.subscription.resumed`. For local sandbox testing, forward those events to `http://localhost:4000/api/billing/webhook` with Stripe CLI and use its signing secret.
+3. In Stripe, enable invoice history, payment method updates, and subscription cancellation in the customer portal. If using the shared default portal, leave product switching disabled. To offer plan changes, set separate `STRIPE_PORTAL_CONFIGURATION` and `STRIPE_COMPANY_PORTAL_CONFIGURATION` IDs and configure each portal with Prices for its own account type. Set these variables only for custom configurations.
+4. Run `docker compose up -d api` after changing environment variables. Verify a sandbox checkout, renewal or cancellation, and invoice access before enabling live billing.
+
+[Stripe Checkout subscriptions](https://docs.stripe.com/payments/checkout/build-subscriptions), [webhook setup](https://docs.stripe.com/webhooks), and [customer portal configuration](https://docs.stripe.com/customer-management/integrate-customer-portal).
+
+Use **Premium → Compare** to see exactly what each plan unlocks. Profiles, posts, networking, applications, messaging with connections, company pages, free courses, basic sales search, and 7- and 30-day reports are included on Free. Instructors can mark a course as Premium in its draft. Learners retain their progress and earned certificates if course access pauses.
+
+Paid access follows verified active or trialing subscriptions through the current period or scheduled cancellation date. Production grants paid access from live subscriptions. Development can use Stripe test subscriptions. A Premium Company Page extends reporting for that Page, its jobs, and its campaigns for members who already manage it.
 
 ## Demo imagery
 

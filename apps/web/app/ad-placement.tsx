@@ -6,6 +6,7 @@ import { useApiMutation } from './api-resource';
 import { BrandAvatar, Dialog } from './components';
 import { api, type Me } from './data';
 import type { AdObjective, FeedAd } from './ad-data';
+import { ReportAction } from './platform-report';
 
 function LeadForm({ ad, member, close, sent }: { ad: FeedAd; member: Me; close: () => void; sent: () => void }) {
   const { busy, error, save } = useApiMutation();
@@ -52,12 +53,13 @@ export function SponsoredPlacement({ member }: { member: Me }) {
 
   async function activate() {
     if (!ad) return;
-    const next = await save<{ objective: AdObjective; destination: string | null; companyId: number }>(
+    const next = await save<{ objective: AdObjective; destination: string | null; companyId: number; jobId: number | null }>(
       `advertising/deliveries/${ad.id}/click`, {}
     );
     if (next?.objective === 'lead') setForm(true);
     if (next?.objective === 'company') window.location.hash = `companies?company=${next.companyId}`;
     if (next?.objective === 'website' && next.destination) window.location.assign(next.destination);
+    if (next?.objective === 'job' && next.jobId) window.location.hash = `jobs?job=${next.jobId}`;
   }
 
   return <div ref={slot} className="ad-feed-slot">{ad && <>
@@ -73,6 +75,7 @@ export function SponsoredPlacement({ member }: { member: Me }) {
           {ad.buttonLabel}{ad.objective === 'website' && <ExternalLink size={15} aria-hidden="true" />}
         </button>}
       {error && <p className="dialog-error" role="alert">{error}</p>}
+      <ReportAction label="Report ad" path={`advertising/deliveries/${ad.id}/report`} />
     </article>
     {form && <LeadForm ad={ad} member={member} close={() => setForm(false)} sent={() => {
       setAd({ ...ad, converted: true }); setForm(false);

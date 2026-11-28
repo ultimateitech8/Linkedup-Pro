@@ -21,6 +21,7 @@ export function CompanyProfileForm({ company, close, done }: { company?: Company
     setBusy(true);
     try {
       const form = new FormData(event.currentTarget);
+      form.set('publiclyListed', String(form.has('publiclyListed')));
       appendCover(form, logo, 'logo');
       appendCover(form, banner, 'banner');
       const saved = await api<{ id: number }>(company ? `companies/${company.id}` : 'companies',
@@ -46,6 +47,7 @@ export function CompanyProfileForm({ company, close, done }: { company?: Company
       <label>Other locations <small>Optional · One per line</small><textarea name="locations" defaultValue={company?.locations.join('\n')} rows={2} maxLength={900} /></label>
       <label>Website <small>Optional</small><input name="website" type="url" defaultValue={company?.website ?? ''} maxLength={2048} placeholder="https://…" /></label>
       <label>Life at the company <small>Optional</small><textarea name="culture" defaultValue={company?.culture} rows={3} maxLength={3000} /></label>
+      <label className="guest-check"><input name="publiclyListed" type="checkbox" defaultChecked={company?.publiclyListed} /> Publish this company page to visitors</label>
       <div className="event-form-grid">
         <label>Action button label <small>Optional</small><input name="ctaLabel" defaultValue={company?.ctaLabel ?? ''} maxLength={40} placeholder="Contact us" /></label>
         <label>Action button link <small>Optional</small><input name="ctaUrl" type="url" defaultValue={company?.ctaUrl ?? ''} maxLength={2048} placeholder="https://…" /></label>

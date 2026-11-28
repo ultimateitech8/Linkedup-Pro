@@ -1,6 +1,6 @@
 import { db, emailEnabled } from './database.js';
 import { managesCompany } from './company-access.js';
-import { visiblePosts } from './posts.js';
+import { canReadPost, visiblePosts } from './posts.js';
 
 const today = "(now() AT TIME ZONE 'UTC')::date";
 
@@ -20,7 +20,7 @@ export async function recordSearchAppearances(viewer: string, query: string, res
 
 export async function recordPostImpression(viewer: string, id: number) {
   await db.query(`INSERT INTO analytics_post_impressions(post_id,viewer_id,day)
-    SELECT post.id,$1,${today} FROM posts post WHERE post.id=$2 AND ${visiblePosts}
+    SELECT post.id,$1,${today} FROM posts post WHERE post.id=$2 AND ${visiblePosts} AND ${canReadPost}
       AND post.author_id<>$1 AND post.group_id IS NULL AND post.event_id IS NULL
       AND NOT ${managesCompany('post.company_id', '$1')}
     ON CONFLICT DO NOTHING`, [viewer, id]);

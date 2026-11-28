@@ -104,14 +104,14 @@ export async function personalAnalytics(member: string, days: AnalyticsDays) {
   return { range, trackingSince, profile, content, publishing };
 }
 
-export async function companyAnalytics(member: string, days: AnalyticsDays) {
+export async function companyAnalytics(member: string, days: AnalyticsDays, companies: number[] | null) {
   const range = analyticsRange(days);
   const [report, trackingSince] = await Promise.all([db.query(`SELECT c.id,c.name,c.industry,c.size,c.headquarters,
     visitors.views,visitors.reach AS visitors,
     followers.total AS followers,followers.added AS "newFollowers",
     posts.published AS updates,posts.impressions AS "updateImpressions",
     (SELECT count(*)::int FROM company_members m WHERE m.company_id=c.id AND m.role IN ('admin','employee')) AS "teamSize",
-    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND NOT j.closed) AS "openJobs",
+    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND NOT j.closed AND j.moderation_hidden_at IS NULL) AS "openJobs",
     (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND ${inTime('j.created_at')}) AS "newJobs",
     COALESCE((SELECT json_agg(location_counts) FROM (
       SELECT min(btrim(p.location)) AS location,count(*)::int AS followers
@@ -129,19 +129,22 @@ export async function companyAnalytics(member: string, days: AnalyticsDays) {
       COALESCE(sum((SELECT count(*) FROM analytics_post_impressions i WHERE i.post_id=post.id AND ${inDays('i.day')})),0)::int AS impressions
     FROM posts post WHERE post.company_id=c.id AND ${visiblePosts}
   ) posts
-  WHERE ${managesCompany('c.id', '$1')} ORDER BY lower(c.name),c.id`, [member, range.from, range.until]), trackingStarted()]);
+  WHERE ${managesCompany('c.id', '$1')} AND ($4::int[] IS NULL OR c.id=ANY($4))
+  ORDER BY lower(c.name),c.id`, [member, range.from, range.until, companies]), trackingStarted()]);
   return { range, trackingSince, companies: report.rows };
 }
 
-export async function hiringAnalytics(member: string, days: AnalyticsDays) {
+export async function hiringAnalytics(member: string, days: AnalyticsDays, companies: number[] | null) {
   const range = analyticsRange(days);
   const { rows } = await db.query(`SELECT j.id,j.title,COALESCE(c.name,j.company) AS company,j.company_id AS "companyId",j.closed,
-    funnel.received,funnel.submitted,funnel.reviewing,funnel.interviews,funnel.offers,funnel.rejected,
+    funnel.received,funnel.submitted,funnel.reviewing,funnel.shortlisted,funnel.interviews,funnel.offers,funnel.hired,funnel.rejected,
     funnel.responded,funnel."medianResponseHours"
   FROM jobs j LEFT JOIN professional_companies c ON c.id=j.company_id
   CROSS JOIN LATERAL (
     SELECT count(*)::int AS received,count(*) FILTER (WHERE COALESCE(latest.status,'Submitted')='Submitted')::int AS submitted,
-      count(*) FILTER (WHERE latest.status='In review')::int AS reviewing,count(*) FILTER (WHERE latest.status='Interview')::int AS interviews,
+      count(*) FILTER (WHERE latest.status='In review')::int AS reviewing,
+      count(*) FILTER (WHERE latest.status='Shortlisted')::int AS shortlisted,count(*) FILTER (WHERE latest.status='Hired')::int AS hired,
+      count(*) FILTER (WHERE latest.status='Interview')::int AS interviews,
       count(*) FILTER (WHERE latest.status='Offer')::int AS offers,count(*) FILTER (WHERE latest.status='Not selected')::int AS rejected,
       count(first_response.created_at)::int AS responded,
       percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(epoch FROM (first_response.created_at-app.created_at))/3600) AS "medianResponseHours"
@@ -152,12 +155,13 @@ export async function hiringAnalytics(member: string, days: AnalyticsDays) {
       WHERE e.application_id=app.id AND e.status NOT IN ('Role closed','Submitted')) first_response ON true
     WHERE app.job_id=j.id AND ${inTime('app.created_at')}
   ) funnel
-  WHERE ${managesJob('$1')} AND (funnel.received>0 OR NOT j.closed OR ${inTime('j.created_at')})
-  ORDER BY funnel.received DESC,j.created_at DESC,j.id DESC`, [member, range.from, range.until]);
+  WHERE ${managesJob('$1')} AND ($4::int[] IS NULL OR j.company_id=ANY($4))
+    AND (funnel.received>0 OR NOT j.closed OR ${inTime('j.created_at')})
+  ORDER BY funnel.received DESC,j.created_at DESC,j.id DESC`, [member, range.from, range.until, companies]);
   return { range, jobs: rows };
 }
 
-export async function campaignAnalytics(member: string, days: AnalyticsDays) {
+export async function campaignAnalytics(member: string, days: AnalyticsDays, companies: number[] | null) {
   const range = analyticsRange(days);
   const { rows } = await db.query(`SELECT a.id,a.name,a.format,a.objective,c.name AS company,a.company_id AS "companyId",
     activity.impressions,activity.reach,activity.clicks,
@@ -169,7 +173,7 @@ export async function campaignAnalytics(member: string, days: AnalyticsDays) {
       count(*) FILTER (WHERE ${inTime('d.clicked_at')})::int AS clicks
     FROM ad_deliveries d WHERE d.campaign_id=a.id AND (${inDays('d.delivery_day')} OR ${inTime('d.clicked_at')})
   ) activity
-  WHERE a.state<>'draft' AND ${managesCompany('a.company_id', '$1')}
-  ORDER BY activity.impressions DESC,a.id DESC`, [member, range.from, range.until]);
+  WHERE a.state<>'draft' AND ${managesCompany('a.company_id', '$1')} AND ($4::int[] IS NULL OR a.company_id=ANY($4))
+  ORDER BY activity.impressions DESC,a.id DESC`, [member, range.from, range.until, companies]);
   return { range, campaigns: rows };
 }

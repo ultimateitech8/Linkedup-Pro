@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { positiveId } from './access.js';
 import { videoUrl } from './article-document.js';
 import { db, isLearningInstructor } from './database.js';
+import { memberAccess, planRequired } from './entitlements.js';
 
 const field = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).default('');
@@ -23,6 +24,7 @@ export const courseInput = z.object({
   title: field(120), description: field(1000),
   category: z.enum(['Technical', 'Business', 'Soft skills', 'Certification prep']),
   level: z.enum(['Beginner', 'Intermediate', 'Advanced']),
+  premiumOnly: z.boolean().default(false),
   skills: z.array(field(40)).max(8).transform((skills) => [...new Set(skills)]),
   lessons: z.array(lesson).min(1).max(16)
 });
@@ -35,7 +37,7 @@ type Lesson = z.output<typeof lesson>;
 type Member = { id: string; email: string; emailVerified: boolean };
 
 const courseFields = `c.id,c.title,c.description,c.category,c.level,c.skills,
-  COALESCE(u.name,'Linkedup Pro') AS instructor, c.published_at AS "publishedAt",
+  COALESCE(u.name,'Linkedup Pro') AS instructor, c.published_at AS "publishedAt",c.premium_only AS "premiumOnly",
   jsonb_array_length(c.lessons) AS "lessonCount",
   (SELECT sum((item->>'minutes')::int)::int FROM jsonb_array_elements(c.lessons) item) AS minutes,
   b.user_id IS NOT NULL AS saved,
@@ -47,6 +49,14 @@ const courseSource = `FROM learning_courses c LEFT JOIN "user" u ON u.id=c.instr
 
 function requireInstructor(user: Member) {
   if (!isLearningInstructor(user)) throw new ForbiddenException('Instructor access is required.');
+}
+
+async function canAccessCourse(member: string, premiumOnly: boolean, instructorId: string | null) {
+  return !premiumOnly || instructorId === member || (await memberAccess(member)).premiumCourses;
+}
+
+function coursePlanRequired(): never {
+  return planRequired('This course requires a plan with Premium learning access.');
 }
 
 export async function learningCatalog(user: Member) {
@@ -73,15 +83,16 @@ export async function searchCourses(query: string) {
 }
 
 export async function courseDetail(user: Member, id: number) {
-  const { rows: [course] } = await db.query(`SELECT ${courseFields},c.lessons ${courseSource}
+  const { rows: [course] } = await db.query(`SELECT ${courseFields},c.lessons,c.instructor_id ${courseSource}
     WHERE c.id=$2 AND (c.published_at IS NOT NULL OR ($3 AND c.instructor_id=$1))`, [user.id, id, isLearningInstructor(user)]);
   if (!course) throw new NotFoundException('This course is unavailable.');
-  const { lessons, ...summary } = course;
+  const { lessons, instructor_id, ...summary } = course;
+  const locked = !await canAccessCourse(user.id, course.premiumOnly, instructor_id);
   return {
-    ...summary,
+    ...summary, locked,
     lessons: (lessons as Lesson[]).map(({ title, minutes, notes, video, exercise, quiz }, index) => ({
       number: index + 1, title, minutes,
-      ...(course.enrolled ? { notes, video, exercise, quiz: quiz && { prompt: quiz.prompt, choices: quiz.choices } } : {})
+      ...(course.enrolled && !locked ? { notes, video, exercise, quiz: quiz && { prompt: quiz.prompt, choices: quiz.choices } } : {})
     })),
     ...(!course.publishedAt ? { draftLessons: lessons } : {})
   };
@@ -89,14 +100,14 @@ export async function courseDetail(user: Member, id: number) {
 
 export async function saveCourse(user: Member, input: CourseInput, id?: number) {
   requireInstructor(user);
-  const fields = [user.id, input.title, input.description, input.category, input.level, input.skills, JSON.stringify(input.lessons)];
+  const fields = [user.id, input.title, input.description, input.category, input.level, input.skills, JSON.stringify(input.lessons), input.premiumOnly];
   if (!id) {
     const { rows: [course] } = await db.query(`INSERT INTO learning_courses
-      (instructor_id,title,description,category,level,skills,lessons) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, fields);
+      (instructor_id,title,description,category,level,skills,lessons,premium_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, fields);
     return course;
   }
-  const { rowCount } = await db.query(`UPDATE learning_courses SET title=$2,description=$3,category=$4,level=$5,skills=$6,lessons=$7
-    WHERE instructor_id=$1 AND id=$8 AND published_at IS NULL`, [...fields, id]);
+  const { rowCount } = await db.query(`UPDATE learning_courses SET title=$2,description=$3,category=$4,level=$5,skills=$6,lessons=$7,premium_only=$8
+    WHERE instructor_id=$1 AND id=$9 AND published_at IS NULL`, [...fields, id]);
   if (!rowCount) throw new ConflictException('This draft is unavailable for editing.');
   return { id };
 }
@@ -127,6 +138,11 @@ export async function publishPath(user: Member, input: z.output<typeof pathInput
 }
 
 export async function enroll(userId: string, courseId: number) {
+  const { rows: [course] } = await db.query<{ premium_only: boolean; instructor_id: string | null }>(
+    'SELECT premium_only,instructor_id FROM learning_courses WHERE id=$1 AND published_at IS NOT NULL', [courseId]);
+  if (!course) throw new NotFoundException('This course is unavailable.');
+  if (!await canAccessCourse(userId, course.premium_only, course.instructor_id)) coursePlanRequired();
+
   const result = await db.query(`INSERT INTO learning_enrollments(user_id,course_id)
     SELECT $1,id FROM learning_courses WHERE id=$2 AND published_at IS NOT NULL
     ON CONFLICT (user_id,course_id) DO UPDATE SET course_id=EXCLUDED.course_id`, [userId, courseId]);
@@ -147,10 +163,11 @@ export async function bookmarkCourse(userId: string, courseId: number, active: b
 }
 
 export async function completeLesson(userId: string, courseId: number, number: number, answer?: number) {
-  const { rows: [entry] } = await db.query(`SELECT c.lessons->($3::int-1) AS lesson,jsonb_array_length(c.lessons) AS total
+  const { rows: [entry] } = await db.query(`SELECT c.lessons->($3::int-1) AS lesson,jsonb_array_length(c.lessons) AS total,c.premium_only,c.instructor_id
     FROM learning_courses c JOIN learning_enrollments e ON e.course_id=c.id
     WHERE e.user_id=$1 AND c.id=$2 AND c.published_at IS NOT NULL`, [userId, courseId, number]);
   if (!entry?.lesson) throw new NotFoundException('Join the course to open this lesson.');
+  if (!await canAccessCourse(userId, entry.premium_only, entry.instructor_id)) coursePlanRequired();
   const { quiz } = entry.lesson as Lesson;
   if (quiz && answer !== quiz.answer) return { passed: false };
   await db.query(`UPDATE learning_enrollments

@@ -1,14 +1,16 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import {
   BadgeCheck, Bell, Bookmark, BriefcaseBusiness, Building2, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronRight, Download, Ellipsis, ExternalLink,
-  EyeOff, FileText, Flag, FolderOpen, Globe2, GraduationCap, House, Link2, MapPin, Megaphone, MessageCircle, Send, Settings, ShieldCheck, ThumbsUp, Trash2, UserRound,
-  Sparkles, Store, Target, UserRoundPlus, UsersRound, X
+  EyeOff, FileText, Flag, FolderOpen, Gamepad2, Gem, Globe2, GraduationCap, House, Link2, MapPin, Megaphone, MessageCircle, Pencil, Send, Settings, ShieldCheck, ThumbsUp, Trash2, UserRound,
+  Sparkles, Store, Target, UserRoundPlus, UsersRound, Wrench, X
 } from 'lucide-react';
 import { ago, companyImagePath, day, type Action, type CompanyBrand, type Dashboard, type Job, type Person, type Post, type Project, type Resume, type View } from './data';
 import { serviceRequestHref } from './service-data';
 import { usePostImpression } from './analytics-events';
+import { FeedContent } from './feed-content';
+import { signInHref } from './public-data';
 
 export const workspaceLinks = [
   { id: 'home', label: 'Home feed', Icon: House },
@@ -24,6 +26,8 @@ export const workspaceLinks = [
   { id: 'advertising', label: 'Campaigns', Icon: Megaphone },
   { id: 'analytics', label: 'Analytics', Icon: ChartNoAxesCombined },
   { id: 'ai', label: 'AI Assistant', Icon: Sparkles },
+  { id: 'billing', label: 'Premium', Icon: Gem },
+  { id: 'games', label: 'Daily Games', Icon: Gamepad2 },
   { id: 'messages', label: 'Messages', Icon: MessageCircle },
   { id: 'saved', label: 'Saved', Icon: Bookmark },
 ] as const;
@@ -31,7 +35,8 @@ export const workspaceLinks = [
 export const memberLinks = [
   { id: 'profile', label: 'My profile', Icon: UserRound },
   { id: 'settings', label: 'Settings', Icon: Settings },
-  { id: 'moderation', label: 'Moderation', Icon: ShieldCheck }
+  { id: 'moderation', label: 'Moderation', Icon: ShieldCheck },
+  { id: 'admin', label: 'Administration', Icon: Wrench }
 ] as const;
 export const links = [...workspaceLinks, ...memberLinks];
 
@@ -53,10 +58,15 @@ export function BrandAvatar({ brand, size = 40 }: { brand: CompanyBrand; size?: 
   </span>;
 }
 
-export function Dialog({ title, children, close, error }: { title: string; children: ReactNode; close: () => void; error?: string }) {
+export function Dialog({ title, children, close, error, className = '', initialFocus }: {
+  title: string; children: ReactNode; close: () => void; error?: string; className?: string; initialFocus?: RefObject<HTMLElement | null>;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} className="dialog" aria-labelledby="dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}
+  useEffect(() => {
+    ref.current?.showModal();
+    initialFocus?.current?.focus();
+  }, [initialFocus]);
+  return <dialog ref={ref} className={`dialog ${className}`} aria-labelledby="dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}
     onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
     <div className="dialog-inner">
       <div className="dialog-heading"><h2 id="dialog-title">{title}</h2><button className="icon-btn" type="button" aria-label="Close" onClick={close}><X size={21} /></button></div>
@@ -87,16 +97,43 @@ export function PersonAction({ person, action }: { person: Person; action: Actio
   </button>;
 }
 
-export function FeedPost({ post, dashboard, action, showPerson, showReport, hideDiscussion, showContext, trackAnalytics = false }: {
+function EditFeedPost({ post, action, close }: { post: Post; action: Action; close: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <Dialog title="Edit post" close={close} error={error}>
+    <form className="field-form" onSubmit={async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      setBusy(true); setError('');
+      try {
+        if (await action(`posts/${post.id}`, Object.fromEntries(new FormData(event.currentTarget)), 'Post updated', 'PATCH')) close();
+        else setError('The post couldn’t be saved. Check the text and try again.');
+      } finally { setBusy(false); }
+    }}>
+      <label>Post<textarea aria-label="Post" name="body" rows={5} defaultValue={post.body} maxLength={3000}
+        required={!post.image && !post.attachments?.length && !post.poll && !post.video && !post.link && !post.celebration && !post.sharedJob} /></label>
+      <label>Audience<select name="audience" defaultValue={post.audience ?? 'members'}><option value="members">All members</option>
+        <option value="connections">Connections only</option></select></label>
+      <div className="dialog-footer"><button type="button" className="button secondary" onClick={close}>Cancel</button>
+        <button className="button primary" disabled={busy}>Save changes</button></div>
+    </form>
+  </Dialog>;
+}
+
+export function FeedPost({ post, dashboard, action, showPerson, showReport, hideDiscussion, showContext, openJob, trackAnalytics = false }: {
   post: Post; dashboard: Dashboard; action: Action; showPerson: (id: string) => void;
-  showReport: (id: number) => void; hideDiscussion?: (id: number) => void; showContext?: boolean; trackAnalytics?: boolean;
+  showReport: (id: number) => void; hideDiscussion?: (id: number) => void; showContext?: boolean; trackAnalytics?: boolean; openJob?: (id: number) => void;
 }) {
   const [comments, setComments] = useState(false);
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
+  const [copyFallback, setCopyFallback] = useState('');
   const canParticipate = post.canParticipate !== false;
   const impression = usePostImpression(post.id, dashboard.me.id, trackAnalytics && post.author.id !== dashboard.me.id && !post.canManageCompany);
   const canDelete = post.company ? post.canManageCompany : post.author.id === dashboard.me.id;
+  const personal = !post.company && !post.groupId && !post.eventId;
   const companyId = post.company?.id;
   async function comment(event: FormEvent) {
     event.preventDefault();
@@ -114,7 +151,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
         <span><strong>{post.company?.name ?? post.author.name}</strong>
           <small>{post.company ? 'Company update' : post.author.headline || 'Linkedup Pro member'}</small></span>
       </button>
-      <span className="post-time">{ago(post.createdAt)}</span>
+      <span className="post-time">{ago(post.createdAt)}{post.editedAt && ' · Edited'}{post.audience === 'connections' && ' · Connections only'}</span>
       <details className="post-menu">
         <summary className="icon-btn" aria-label="Post options"><Ellipsis size={22} /></summary>
         <div className="menu-panel">
@@ -122,6 +159,15 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
             event.currentTarget.closest('details')?.removeAttribute('open');
             void action(`posts/${post.id}/bookmark`, { active: !post.saved }, post.saved ? 'Post removed from saved' : 'Post saved');
           }}><Bookmark size={16} /> {post.saved ? 'Remove bookmark' : 'Bookmark post'}</button>
+          <button onClick={async (event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open');
+            const url = new URL(signInHref('/#home?post=' + post.id), window.location.origin).href;
+            try { await navigator.clipboard.writeText(url); setCopyStatus('Post link copied.'); setCopyFallback(''); }
+            catch { setCopyStatus('Select the post link to copy it.'); setCopyFallback(url); }
+          }}><Link2 size={16} /> Copy post link</button>
+          {personal && canDelete && <button onClick={(event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open'); setEditing(true);
+          }}><Pencil size={16} /> Edit post</button>}
           {companyId && post.canManageCompany && <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
             window.location.hash = `advertising?new=1&company=${companyId}&post=${post.id}`;
@@ -141,8 +187,11 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
     {showContext && post.groupId && <a className="text-link post-group" href={`#groups?group=${post.groupId}`}>{post.groupName}</a>}
     {showContext && post.eventId && <a className="text-link post-group" href={`#events?event=${post.eventId}`}>{post.eventTitle}</a>}
     {post.topic && <h3 className="post-topic">{post.topic}</h3>}
-    <p className="post-body">{post.body}</p>
+    <FeedContent post={post} action={action} openJob={openJob} showPerson={showPerson} />
     {post.image && <img className="post-image" src={post.image} alt="Sunlit shared studio with wooden desks and plants" />}
+    {copyStatus && <p className="muted feed-copy-status" role="status">{copyStatus}</p>}
+    {copyFallback && <input aria-label="Post link" readOnly value={copyFallback} onFocus={(event) => event.currentTarget.select()} />}
+    {editing && <EditFeedPost post={post} action={action} close={() => setEditing(false)} />}
     <div className="post-stats"><span><span className="like-dot"><ThumbsUp size={11} /></span>{post.likes}</span>
       <button onClick={() => setComments(!comments)}>{post.commentCount} {post.commentCount === 1 ? 'comment' : 'comments'}</button></div>
     <div className="post-actions">
@@ -229,13 +278,14 @@ export function JobListItem({ job, application, showJob, save }: {
       <button className="icon-btn" aria-pressed={job.saved} aria-label={job.saved ? 'Remove saved job' : 'Save job'} onClick={save}><Bookmark size={20} fill={job.saved ? 'currentColor' : 'none'} /></button>
     </div>
     <div className="job-tags"><span><MapPin size={15} /> {job.location}</span><span>{job.workMode}</span><span>{job.employmentType}</span>{job.closed && <span>Closed</span>}</div>
-    <div className="job-card-foot"><strong>{job.salary}</strong><span>{application?.timeline[0]?.status || ago(job.createdAt)}</span></div>
+    <div className="job-card-foot"><strong>{job.salary}</strong><span>{application?.timeline[0]?.status ||
+      (job.matchedSkills ? `${job.matchedSkills} matching ${job.matchedSkills===1 ? 'skill' : 'skills'}` : ago(job.createdAt))}</span></div>
   </article>;
 }
 
 export function SortSelect({ sort, update }: { sort: string; update: (sort: string) => void }) {
   return <label className="select-pill"><span className="sr-only">Sort posts</span><select value={sort} onChange={(event) => update(event.target.value)}>
-    <option value="latest">Latest</option><option value="popular">Most liked</option>
+    <option value="latest">Latest</option><option value="popular">Most liked</option><option value="recommended">Recommended for you</option>
   </select><ChevronDown size={15} /></label>;
 }
 
@@ -246,6 +296,18 @@ export function Notifications({ dashboard, action, go }: { dashboard: Dashboard;
     <div className="menu-panel notification-panel"><div className="notification-heading"><strong>Notifications</strong>{unread > 0 && <button onClick={() => action('notifications/read')}>Mark all read</button>}</div>
       {dashboard.notifications.length ? dashboard.notifications.map((notice) => <button className="notification-item" key={notice.id} onClick={(event) => {
         event.currentTarget.closest('details')?.removeAttribute('open');
+        if (notice.postId) {
+          window.location.hash = `home?post=${notice.postId}`;
+          return;
+        }
+        if (notice.threadId) {
+          window.location.hash = `messages?thread=${notice.threadId}`;
+          return;
+        }
+        if (notice.jobId) {
+          window.location.hash = `jobs?job=${notice.jobId}`;
+          return;
+        }
         if (notice.articleId) {
           window.location.hash = `publications?article=${notice.articleId}`;
           return;
@@ -262,7 +324,7 @@ export function Notifications({ dashboard, action, go }: { dashboard: Dashboard;
           window.location.hash = 'sales?tab=pipeline&view=due';
           return;
         }
-        go(notice.category === 'Jobs' ? 'jobs' : notice.category === 'Messages' ? 'messages' :
+        go(notice.category === 'Jobs' ? 'jobs' : notice.category === 'Messages' ? 'messages' : notice.category === 'Campaigns' ? 'advertising' :
           notice.category === 'Network' ? 'network' : notice.category === 'Groups' ? 'groups' :
           notice.category === 'Events' ? 'events' : notice.category === 'Publications' ? 'publications' :
           notice.category === 'Companies' ? 'companies' : 'profile');

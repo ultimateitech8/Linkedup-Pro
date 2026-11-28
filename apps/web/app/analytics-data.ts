@@ -26,7 +26,7 @@ export type CompanyActivity = {
 
 export type HiringActivity = {
   id: number; title: string; company: string; companyId: number | null; closed: boolean; received: number; submitted: number;
-  reviewing: number; interviews: number; offers: number; rejected: number; responded: number; medianResponseHours: number | null;
+  reviewing: number; shortlisted: number; interviews: number; offers: number; hired: number; rejected: number; responded: number; medianResponseHours: number | null;
 };
 
 export type CampaignActivity = {

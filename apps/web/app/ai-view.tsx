@@ -8,6 +8,7 @@ import { AiDraftResult, DraftEditor } from './ai-draft';
 import { fitHref, writingTasks, type AiDraft, type AiJobResults, type AiStatus, type JobSkillReport, type WritingTask } from './ai-data';
 import { type Action, type Dashboard } from './data';
 import { FilterTabs } from './views';
+import { comparePlansHref } from './plan-access';
 
 const tools = { writing: 'Writing', search: 'Job search', fit: 'Job fit', career: 'Career coaching' } as const;
 type Tool = keyof typeof tools;
@@ -151,7 +152,8 @@ export function AiView({ dashboard, openJob, action }: { dashboard: Dashboard; o
         const next = (Object.keys(tools) as Tool[]).find((tool) => tools[tool] === label) ?? 'writing';
         window.location.hash = next === 'writing' ? 'ai' : `ai?tab=${next}`;
       }} />
-      {status?.available && <p className="ai-note" role="status">{status.remaining} of {status.dailyLimit} requests left today</p>}
+      {status?.available && <p className="ai-note"><span role="status">{status.remaining} of {status.dailyLimit} requests left today</span>
+        {status.planId === 'free' && <> · <a className="text-link" href={comparePlansHref}>Compare AI limits</a></>}</p>}
     </div>
     {!configured && <p className="card ai-availability">AI generation becomes available after OpenAI is configured. <a className="text-link" href="#ai?tab=fit">Compare job skills</a></p>}
     {snapshot && 'error' in snapshot && <div className="card ai-availability"><p role="alert">{snapshot.error}</p>

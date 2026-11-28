@@ -2,7 +2,7 @@ import { BadRequestException, type CanActivate, type ExecutionContext, Forbidden
 import { fromNodeHeaders } from 'better-auth/node';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { appOrigin, auth, canUseAccount } from './database.js';
+import { appOrigin, auth, canUseAccount, isAccountSuspended } from './database.js';
 
 export const positiveId = z.coerce.number().int().positive().max(2147483647);
 
@@ -12,17 +12,25 @@ export function read<S extends z.ZodType>(schema: S, value: unknown): z.output<S
   return result.data;
 }
 
+async function currentSession(request: Request) {
+  const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+  return session && canUseAccount(session.user) && !(await isAccountSuspended(session.user.id)) ? session : undefined;
+}
+
 export async function currentUser(request: Request) {
-  const user = (await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }))?.user;
-  return user && canUseAccount(user) ? user : undefined;
+  return (await currentSession(request))?.user;
+}
+
+export async function requireMemberSession(request: Request) {
+  const origin = request.get('origin');
+  if (origin && origin !== appOrigin) throw new ForbiddenException('This request came from a different site.');
+  const session = await currentSession(request);
+  if (!session) throw new UnauthorizedException('Sign in to continue.');
+  return session;
 }
 
 export async function requireUser(request: Request) {
-  const origin = request.get('origin');
-  if (origin && origin !== appOrigin) throw new ForbiddenException('This request came from a different site.');
-  const user = await currentUser(request);
-  if (!user) throw new UnauthorizedException('Sign in to continue.');
-  return user;
+  return (await requireMemberSession(request)).user;
 }
 
 @Injectable()

@@ -10,7 +10,7 @@ export const writingTasks = {
 
 export type WritingTask = keyof typeof writingTasks;
 export type TextTask = WritingTask | 'career';
-export type AiStatus = { available: boolean; remaining: number; dailyLimit: number };
+export type AiStatus = { available: boolean; remaining: number; dailyLimit: number; planId: string };
 export type AiDraft = { kind: 'draft'; text: string; remaining: number };
 export type AiJobResults = {
   kind: 'jobs'; remaining: number; jobs: Job[];
