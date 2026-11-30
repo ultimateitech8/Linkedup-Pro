@@ -19,7 +19,10 @@ const canReadAudience = (alias: 'post' | 'recent') => `(${alias}.audience='membe
   SELECT 1 FROM connections c WHERE c.accepted
     AND least(c.sender,c.recipient)=least($1::text,${alias}.author_id)
     AND greatest(c.sender,c.recipient)=greatest($1::text,${alias}.author_id)
-))`;
+) OR EXISTS(SELECT 1 FROM post_collaborators collaboration WHERE collaboration.post_id=${alias}.id
+  AND collaboration.status IN ('pending','accepted') AND (
+    collaboration.user_id=$1 OR ${managesCompany('collaboration.company_id','$1')}
+  )))`;
 export const canReadPost = `${canReadGroup} AND ${canReadEvent} AND ${canReadAudience('post')}`;
 
 export const visiblePosts = 'post.hidden_at IS NULL AND post.group_hidden_at IS NULL AND post.event_hidden_at IS NULL AND post.company_hidden_at IS NULL';
@@ -29,6 +32,13 @@ export const canParticipate = `
     WHERE gm.group_id=post.group_id AND gm.user_id=$1 AND gm.membership='active'))
   AND (post.event_id IS NULL OR EXISTS(SELECT 1 FROM professional_events e
     WHERE e.id=post.event_id AND e.cancelled_at IS NULL AND ${registeredForEvent}))`;
+const canComment = `(${canParticipate}) AND (
+  post.comment_audience='members' OR (post.comment_audience='connections' AND (
+    post.author_id=$1 OR EXISTS(SELECT 1 FROM connections c WHERE c.accepted
+      AND least(c.sender,c.recipient)=least($1::text,post.author_id)
+      AND greatest(c.sender,c.recipient)=greatest($1::text,post.author_id))
+  ))
+)`;
 const postDetails = `
   SELECT post.id,post.body,post.image,post.group_id AS "groupId",post.event_id AS "eventId",
     post.audience,post.edited_at AS "editedAt",post.link_url AS link,post.video_url AS video,post.celebration,
@@ -36,6 +46,21 @@ const postDetails = `
       FROM "user" m WHERE m.id=ANY(post.mentioned_members) AND ($1=m.id OR m."emailVerified" OR NOT ${emailEnabled})),'[]') AS "mentionedMembers",
     COALESCE((SELECT json_agg(json_build_object('id',c.id,'name',c.name) ORDER BY c.name)
       FROM professional_companies c WHERE c.id=ANY(post.mentioned_companies)),'[]') AS "mentionedCompanies",
+    COALESCE((SELECT json_agg(json_build_object(
+      'id',collaboration.id,'kind',collaboration.kind,'targetId',COALESCE(collaboration.user_id,collaboration.company_id::text),
+      'name',COALESCE(collaborator.name,collaborator_company.name),'headline',COALESCE(collaborator_profile.headline,collaborator_company.industry,''),
+      'image',collaborator.image,'companyId',collaborator_company.id,'hasLogo',collaborator_company.logo IS NOT NULL,
+      'updatedAt',collaborator_company.updated_at) ORDER BY collaboration.id)
+      FROM post_collaborators collaboration LEFT JOIN "user" collaborator ON collaborator.id=collaboration.user_id
+      LEFT JOIN profiles collaborator_profile ON collaborator_profile.user_id=collaborator.id
+      LEFT JOIN professional_companies collaborator_company ON collaborator_company.id=collaboration.company_id
+      WHERE collaboration.post_id=post.id AND collaboration.status='accepted'),'[]') AS collaborators,
+    COALESCE((SELECT json_agg(json_build_object(
+      'id',collaboration.id,'kind',collaboration.kind,'targetId',COALESCE(collaboration.user_id,collaboration.company_id::text),
+      'name',COALESCE(collaborator.name,collaborator_company.name),'status',collaboration.status) ORDER BY collaboration.id)
+      FROM post_collaborators collaboration LEFT JOIN "user" collaborator ON collaborator.id=collaboration.user_id
+      LEFT JOIN professional_companies collaborator_company ON collaborator_company.id=collaboration.company_id
+      WHERE collaboration.post_id=post.id AND post.author_id=$1 AND collaboration.status IN ('pending','accepted')),'[]') AS "collaborationInvites",
     COALESCE((SELECT json_agg(json_build_object('id',f.id,'filename',f.filename,'mime',f.content_type,'alt',f.alt) ORDER BY f.position)
       FROM feed_attachments f WHERE f.post_id=post.id),'[]') AS attachments,
     (SELECT json_build_object('id', j.id,'title',j.title,'company',COALESCE(jc.name,j.company),'closed',j.closed)
@@ -47,17 +72,33 @@ const postDetails = `
         (SELECT array_agg((SELECT count(*)::int FROM post_poll_votes v WHERE v.post_id=post.id AND v.choice=i) ORDER BY i)
           FROM generate_series(0,cardinality(poll.options)-1) i) END) END AS poll,
     COALESCE(post.group_topic,post.event_topic) AS topic,post.created_at AS "createdAt",
-    g.name AS "groupName",e.title AS "eventTitle",(${canParticipate}) AS "canParticipate",
+    g.name AS "groupName",e.title AS "eventTitle",post.comment_audience AS "commentAudience",
+    (${canParticipate}) AS "canParticipate",(${canComment}) AS "canComment",
     CASE WHEN company.id IS NOT NULL THEN json_build_object('id',company.id,'name',company.name,
       'hasLogo',company.logo IS NOT NULL,'updatedAt',company.updated_at) END AS company,
     ${followsCompany} AS "followsCompany",${managesCompany('post.company_id', '$1')} AS "canManageCompany",
     json_build_object('id',u.id,'name',u.name,'image',u.image,'headline',COALESCE(p.headline,'')) AS author,
+    EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=post.author_id) AS "followingAuthor",
     (SELECT count(*)::int FROM reactions r WHERE r.post_id=post.id) AS likes,
     EXISTS(SELECT 1 FROM reactions r WHERE r.post_id=post.id AND r.user_id=$1) AS liked,
+    (SELECT r.kind FROM reactions r WHERE r.post_id=post.id AND r.user_id=$1) AS reaction,
+    COALESCE((SELECT json_object_agg(summary.kind,summary.total) FROM (
+      SELECT r.kind,count(*)::int AS total FROM reactions r WHERE r.post_id=post.id GROUP BY r.kind
+    ) summary),'{}') AS "reactionCounts",
+    (SELECT count(*)::int FROM post_reposts repost WHERE repost.post_id=post.id) AS "repostCount",
+    EXISTS(SELECT 1 FROM post_reposts repost WHERE repost.post_id=post.id AND repost.user_id=$1) AS reposted,
+    (post.group_id IS NULL AND post.event_id IS NULL) AS "canRepost",
+    (SELECT json_build_object('id',reposter.id,'name',reposter.name,'thoughts',repost.thoughts) FROM post_reposts repost
+      JOIN "user" reposter ON reposter.id=repost.user_id WHERE repost.post_id=post.id AND (repost.user_id=$1 OR EXISTS(
+        SELECT 1 FROM connections c WHERE c.accepted
+          AND least(c.sender,c.recipient)=least($1::text,repost.user_id)
+          AND greatest(c.sender,c.recipient)=greatest($1::text,repost.user_id)
+      )) ORDER BY repost.created_at DESC LIMIT 1) AS "repostedBy",
     EXISTS(SELECT 1 FROM bookmarks b WHERE b.post_id=post.id AND b.user_id=$1) AS saved,
     (SELECT count(*)::int FROM comments c WHERE c.post_id=post.id) AS "commentCount",
     COALESCE((SELECT json_agg(selected) FROM (
-      SELECT c.id,c.body,cu.name,cu.image FROM comments c JOIN "user" cu ON cu.id=c.author_id
+      SELECT c.id,c.body,cu.name,cu.image,(c.media IS NOT NULL) AS "hasMedia",c.media_type AS "mediaType"
+      FROM comments c JOIN "user" cu ON cu.id=c.author_id
       WHERE c.post_id=post.id ORDER BY c.id DESC LIMIT 30
     ) selected), '[]') AS comments
   FROM posts post JOIN "user" u ON post.author_id=u.id LEFT JOIN profiles p ON p.user_id=u.id
@@ -77,6 +118,13 @@ export function listDashboardPosts(viewer: string) {
           AND (recent.company_id IS NULL OR EXISTS(SELECT 1 FROM company_followers f WHERE f.company_id=recent.company_id AND f.user_id=$1))
         ORDER BY recent.created_at DESC LIMIT 60)
       OR EXISTS (SELECT 1 FROM bookmarks b WHERE b.post_id=post.id AND b.user_id=$1)
+      OR (post.group_id IS NULL AND post.event_id IS NULL AND EXISTS (
+        SELECT 1 FROM post_reposts repost WHERE repost.post_id=post.id AND (repost.user_id=$1 OR EXISTS(
+          SELECT 1 FROM connections c WHERE c.accepted
+            AND least(c.sender,c.recipient)=least($1::text,repost.user_id)
+            AND greatest(c.sender,c.recipient)=greatest($1::text,repost.user_id)
+        ))
+      ))
     )
     ORDER BY post.created_at DESC LIMIT 200`, [viewer]);
 }
@@ -109,8 +157,8 @@ export async function searchFeed(viewer: string, query: string, offset: number) 
 }
 
 export async function postAccess(viewer: string, postId: number) {
-  return (await db.query<{ canParticipate: boolean }>(
-    `SELECT (${canParticipate}) AS "canParticipate"
+  return (await db.query<{ canParticipate: boolean; canComment: boolean }>(
+    `SELECT (${canParticipate}) AS "canParticipate",(${canComment}) AS "canComment"
     FROM posts post WHERE post.id=$2 AND ${visiblePosts} AND ${canReadPost}`, [viewer, postId]
   )).rows[0];
 }

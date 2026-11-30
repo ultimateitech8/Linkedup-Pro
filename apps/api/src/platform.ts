@@ -12,6 +12,7 @@ import { appOrigin, auth, db, demoEmail, demoMode, demoPassword, emailEnabled, i
 import { jobFields, jobVisibility } from './jobs-query.js';
 import { listedSkills } from './job-skills.js';
 import { applicationAnswers, applicationStages, jobListingInput, matchingJobAlerts, moveApplication } from './hiring.js';
+import { inboxFile } from './inbox.js';
 import { loadModeration, reportPost, reviewPost } from './moderation.js';
 import { platformStaff } from './platform-admin.js';
 import { listDashboardPosts, postAccess } from './posts.js';
@@ -24,6 +25,7 @@ const optionalText = (length: number) => z.string().trim().max(length).default('
 const personId = text(128);
 const optionalUrl = z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(2048)]).default('');
 const reasons = z.enum(['Spam', 'Harassment', 'Fraud or impersonation', 'Inappropriate content', 'Other']);
+const reaction = z.enum(['like','celebrate','support','love','insightful','funny']);
 const publicPerson = 'u.id, u.name, u.image, COALESCE(p.headline, \'\') AS headline, COALESCE(p.location, \'\') AS location';
 
 @Controller('api')
@@ -89,7 +91,9 @@ export class PlatformController {
       ),
       db.query(
         `SELECT id,message,category,seen,created_at AS "createdAt",publication_article_id AS "articleId",company_id AS "companyId",
-          service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId"
+          service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId",
+          post_collaborator_id AS "collaborationId",
+          (SELECT status FROM post_collaborators collaboration WHERE collaboration.id=notifications.post_collaborator_id) AS "collaborationStatus"
          FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 30`, [user.id]
       ),
       db.query(
@@ -192,10 +196,13 @@ export class PlatformController {
   }
 
   @Post('posts/:id/:action')
-  async postAction(@Req() request: Request, @Param('id') id: string, @Param('action') rawAction: string, @Body() body: unknown) {
+  @UseGuards(MemberUploadGuard)
+  @UseInterceptors(FileInterceptor('media', { limits: { fileSize: resumeMaxBytes + 1, fieldSize: 8192, fields: 1, files: 1, parts: 3 } }))
+  async postAction(@Req() request: Request, @Param('id') id: string, @Param('action') rawAction: string, @Body() body: unknown,
+      @UploadedFile() upload?: ResumeUpload) {
     const user = await requireUser(request);
     const post = read(positiveId, id);
-    const action = read(z.enum(['like','bookmark','comment','report']), rawAction);
+    const action = read(z.enum(['like','bookmark','comment','report','repost']), rawAction);
     if (action === 'report') {
       const { reason } = read(z.object({ reason: reasons.default('Other') }), body ?? {});
       await reportPost(post, user.id, reason);
@@ -203,20 +210,52 @@ export class PlatformController {
     }
     const access = await postAccess(user.id, post);
     if (!access) throw new NotFoundException('This post is unavailable.');
-    if (!access.canParticipate && (action === 'like' || action === 'comment')) {
+    if (!access.canParticipate && (action === 'like' || action === 'repost')) {
       throw new ForbiddenException('This discussion is unavailable for participation.');
     }
+    if (action === 'comment' && !access.canComment) throw new ForbiddenException('Comments are unavailable for this post.');
     if (action === 'comment') {
-      const fields = read(z.object({ body: text(1000) }), body);
-      await db.query('INSERT INTO comments(post_id,author_id,body) VALUES ($1,$2,$3)', [post, user.id, fields.body]);
+      const fields = read(z.object({ body: z.string().trim().max(1000).default('') }), body ?? {});
+      const media = upload ? inboxFile(upload) : undefined;
+      if (media && !['image/jpeg','image/png','image/webp','image/gif'].includes(media.mime)) {
+        throw new BadRequestException('Comments support JPG, PNG, WebP, and GIF media only.');
+      }
+      if (!fields.body && !media) throw new BadRequestException('Write a comment or add media.');
+      await db.query(`INSERT INTO comments(post_id,author_id,body,media,media_type,media_filename)
+        VALUES ($1,$2,$3,$4,$5,$6)`, [post,user.id,fields.body,media?.content ?? null,media?.mime ?? null,media?.filename ?? null]);
+    } else if (action === 'like') {
+      const fields = read(z.object({ active: z.boolean(), reaction: reaction.default('like') }), body);
+      await db.query(fields.active
+        ? `INSERT INTO reactions(post_id,user_id,kind) VALUES ($1,$2,$3)
+           ON CONFLICT(post_id,user_id) DO UPDATE SET kind=EXCLUDED.kind,created_at=now()`
+        : `DELETE FROM reactions WHERE post_id=$1 AND user_id=$2`, fields.active ? [post,user.id,fields.reaction] : [post,user.id]);
+    } else if (action === 'repost') {
+      const { active, thoughts } = read(z.object({ active: z.boolean(), thoughts: z.string().trim().max(1000).default('') }), body);
+      const eligible = await db.query('SELECT 1 FROM posts WHERE id=$1 AND group_id IS NULL AND event_id IS NULL', [post]);
+      if (!eligible.rowCount) throw new BadRequestException('This post cannot be reposted.');
+      await db.query(active
+        ? `INSERT INTO post_reposts(post_id,user_id,thoughts) VALUES($1,$2,$3)
+           ON CONFLICT(post_id,user_id) DO UPDATE SET created_at=now(),thoughts=EXCLUDED.thoughts`
+        : 'DELETE FROM post_reposts WHERE post_id=$1 AND user_id=$2', active ? [post,user.id,thoughts] : [post,user.id]);
     } else {
       const { active } = read(z.object({ active: z.boolean() }), body);
-      const table = action === 'like' ? 'reactions' : 'bookmarks';
       await db.query(active
-        ? `INSERT INTO ${table}(post_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`
-        : `DELETE FROM ${table} WHERE post_id=$1 AND user_id=$2`, [post, user.id]);
+        ? `INSERT INTO bookmarks(post_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`
+        : `DELETE FROM bookmarks WHERE post_id=$1 AND user_id=$2`, [post, user.id]);
     }
     return { ok: true };
+  }
+
+  @Get('comments/:id/media')
+  async commentMedia(@Req() request: Request, @Param('id') id: string, @Res({ passthrough: true }) response: Response) {
+    const user = await requireUser(request);
+    const media = (await db.query<{ post_id: number; media: Buffer; media_type: string }>(
+      'SELECT post_id,media,media_type FROM comments WHERE id=$1 AND media IS NOT NULL', [read(positiveId,id)]
+    )).rows[0];
+    if (!media || !(await postAccess(user.id,media.post_id))) throw new NotFoundException('This comment media is unavailable.');
+    response.setHeader('X-Content-Type-Options','nosniff');
+    response.setHeader('Cache-Control','private, max-age=300');
+    return new StreamableFile(media.media,{ type: media.media_type, disposition: 'inline' });
   }
 
   @Get('moderation')
@@ -257,6 +296,25 @@ export class PlatformController {
       );
     }
     return { ok: true };
+  }
+
+  @Post('members/:id/follow')
+  async followMember(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const user = await requireUser(request);
+    const member = read(personId,id);
+    if (member === user.id) throw new BadRequestException('You already see your own posts.');
+    const { active } = read(z.object({ active: z.boolean() }),body);
+    if (!(await db.query('SELECT 1 FROM "user" WHERE id=$1', [member])).rowCount) throw new NotFoundException('This member is unavailable.');
+    if (active) {
+      const followed = await db.query(`INSERT INTO member_followers(follower_id,followed_id) VALUES($1,$2)
+        ON CONFLICT DO NOTHING RETURNING followed_id`, [user.id,member]);
+      if (followed.rowCount) {
+        await db.query("INSERT INTO notifications(user_id,message,category) VALUES($1,$2,'Network')", [member,`${user.name} followed you.`]);
+        notifyMember(member);
+      }
+    } else await db.query('DELETE FROM member_followers WHERE follower_id=$1 AND followed_id=$2', [user.id,member]);
+    notifyMember(user.id);
+    return { ok: true, following: active };
   }
 
   @Post('projects')

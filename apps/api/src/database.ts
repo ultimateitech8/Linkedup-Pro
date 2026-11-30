@@ -696,6 +696,65 @@ export async function migrate() {
       CREATE INDEX IF NOT EXISTS analytics_company_viewer ON analytics_company_views(viewer_id);
       ALTER TABLE reactions ADD COLUMN IF NOT EXISTS created_at timestamptz;
       ALTER TABLE reactions ALTER COLUMN created_at SET DEFAULT now();
+      ALTER TABLE reactions ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'like';
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='reaction_kind' AND conrelid='reactions'::regclass) THEN
+          ALTER TABLE reactions ADD CONSTRAINT reaction_kind CHECK (kind IN ('like','celebrate','support','love','insightful','funny'));
+        END IF;
+      END $$;
+      CREATE TABLE IF NOT EXISTS post_reposts (
+        post_id integer NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY(post_id,user_id)
+      );
+      ALTER TABLE post_reposts ADD COLUMN IF NOT EXISTS thoughts text NOT NULL DEFAULT '';
+      CREATE INDEX IF NOT EXISTS post_reposts_recent ON post_reposts(created_at DESC,post_id);
+      ALTER TABLE comments ADD COLUMN IF NOT EXISTS media bytea;
+      ALTER TABLE comments ADD COLUMN IF NOT EXISTS media_type text;
+      ALTER TABLE comments ADD COLUMN IF NOT EXISTS media_filename text;
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS comment_audience text NOT NULL DEFAULT 'members';
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='post_comment_audience' AND conrelid='posts'::regclass) THEN
+          ALTER TABLE posts ADD CONSTRAINT post_comment_audience CHECK (comment_audience IN ('members','connections','none'));
+        END IF;
+      END $$;
+      CREATE TABLE IF NOT EXISTS post_collaborators (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        post_id integer NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN ('person','company')),
+        user_id text REFERENCES "user"(id) ON DELETE CASCADE,
+        company_id integer REFERENCES professional_companies(id) ON DELETE CASCADE,
+        status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined')),
+        invited_by text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        responded_at timestamptz,
+        CHECK ((kind='person' AND user_id IS NOT NULL AND company_id IS NULL) OR
+          (kind='company' AND company_id IS NOT NULL AND user_id IS NULL)),
+        UNIQUE(post_id,user_id),
+        UNIQUE(post_id,company_id)
+      );
+      CREATE INDEX IF NOT EXISTS post_collaborators_post ON post_collaborators(post_id,status,id);
+      CREATE INDEX IF NOT EXISTS post_collaborators_user ON post_collaborators(user_id,status) WHERE user_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS post_collaborators_company ON post_collaborators(company_id,status) WHERE company_id IS NOT NULL;
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS post_collaborator_id integer REFERENCES post_collaborators(id) ON DELETE SET NULL;
+      CREATE TABLE IF NOT EXISTS member_followers (
+        follower_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        followed_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        followed_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY(follower_id,followed_id),
+        CHECK (follower_id<>followed_id)
+      );
+      CREATE INDEX IF NOT EXISTS member_followers_followed ON member_followers(followed_id,followed_at DESC);
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='comment_media' AND conrelid='comments'::regclass) THEN
+          ALTER TABLE comments ADD CONSTRAINT comment_media CHECK (
+            (media IS NULL AND media_type IS NULL AND media_filename IS NULL) OR
+            (media IS NOT NULL AND media_type IN ('image/jpeg','image/png','image/webp','image/gif')
+              AND media_filename IS NOT NULL AND octet_length(media) BETWEEN 1 AND 5242880)
+          );
+        END IF;
+      END $$;
       ALTER TABLE company_followers ADD COLUMN IF NOT EXISTS followed_at timestamptz;
       ALTER TABLE company_followers ALTER COLUMN followed_at SET DEFAULT now();
       ALTER TABLE newsletter_subscriptions ADD COLUMN IF NOT EXISTS subscribed_at timestamptz;

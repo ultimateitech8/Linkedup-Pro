@@ -1,4 +1,5 @@
 export type OnboardingStatus = 'pending' | 'deferred' | 'complete';
+export type ReactionKind = 'like' | 'celebrate' | 'support' | 'love' | 'insightful' | 'funny';
 
 export type Person = {
   id: string; name: string; image: string | null; headline: string;
@@ -9,6 +10,10 @@ export type Me = Person & { email: string; connections: number; aiAvailable: boo
   twoFactorEnabled: boolean; publicProfile: boolean; publicSections: string[]; publicSlug: string | null; hasBanner: boolean; discoverableForHiring: boolean;
   onboardingStatus?: OnboardingStatus };
 export type CompanyBrand = { id: number; name: string; hasLogo: boolean; updatedAt: string };
+export type PostCollaborator = {
+  id: number; kind: 'person' | 'company'; targetId: string; name: string; headline: string; image: string | null;
+  companyId: number | null; hasLogo: boolean; updatedAt: string | null;
+};
 export type Post = {
   id: number; author: Person; body: string; image?: string; createdAt: string;
   audience?: 'members' | 'connections'; editedAt?: string | null; link?: string | null; video?: string | null; celebration?: string | null;
@@ -17,11 +22,16 @@ export type Post = {
   sharedJob?: { id: number; title: string; company: string; closed: boolean } | null;
   mentionedMembers?: { id: string; name: string }[];
   mentionedCompanies?: { id: number; name: string }[];
+  collaborators?: PostCollaborator[];
+  collaborationInvites?: { id: number; kind: 'person' | 'company'; targetId: string; name: string; status: 'pending' | 'accepted' }[];
   groupId?: number | null; groupName?: string | null; topic?: string | null; canParticipate?: boolean;
+  commentAudience?: 'members' | 'connections' | 'none'; canComment?: boolean;
   eventId?: number | null; eventTitle?: string | null;
-  company?: CompanyBrand | null; followsCompany?: boolean; canManageCompany?: boolean;
-  likes: number; liked: boolean; saved: boolean; commentCount: number;
-  comments: { id: number; name: string; body: string; image: string | null }[];
+  company?: CompanyBrand | null; followsCompany?: boolean; canManageCompany?: boolean; followingAuthor?: boolean;
+  likes: number; liked: boolean; reaction?: ReactionKind | null; reactionCounts?: Partial<Record<ReactionKind, number>>;
+  repostCount?: number; reposted?: boolean; canRepost?: boolean; repostedBy?: { id: string; name: string; thoughts?: string } | null;
+  saved: boolean; commentCount: number;
+  comments: { id: number; name: string; body: string; image: string | null; hasMedia?: boolean; mediaType?: string | null }[];
 };
 export type Job = {
   id: number; ownerId: string; title: string; company: string; location: string; workMode: string;
@@ -46,7 +56,8 @@ export type Hiring = Resume & { jobId: number; applicantId: string; applicant: s
   project?: { title: string; contribution: string; url?: string; verified: boolean };
 };
 export type Notification = { id: number; message: string; category: string; seen: boolean; createdAt: string; articleId?: number | null;
-  companyId?: number | null; serviceRequestId?: number | null; postId?: number | null; threadId?: number | null; jobId?: number | null };
+  companyId?: number | null; serviceRequestId?: number | null; postId?: number | null; threadId?: number | null; jobId?: number | null;
+  collaborationId?: number | null; collaborationStatus?: 'pending' | 'accepted' | 'declined' | null };
 export type Message = { id: number; sender: string; recipient: string; body: string; createdAt: string };
 export type LoginProvider = 'google' | 'apple';
 export type AccessOptions = { demoMode: boolean; emailEnabled: boolean; inviteOnly: boolean; loginProviders?: LoginProvider[] };

@@ -1,8 +1,9 @@
-import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { positiveId } from './access.js';
 import { videoUrl } from './article-document.js';
+import { collaboratorsInput, inviteCollaborators } from './collaborations.js';
 import { db, emailEnabled } from './database.js';
 import { canParticipate, canReadPost, visiblePosts } from './posts.js';
 import { webUrl } from './profile-details.js';
@@ -11,6 +12,7 @@ import { notifyMember } from './realtime.js';
 import { validatePdf, type ResumeUpload } from './resume.js';
 
 const audience = z.enum(['members','connections']);
+const commentAudience = z.enum(['members','connections','none']);
 const celebration = z.enum(['New role','Work anniversary','Milestone']);
 const poll = z.object({
   question: z.string().trim().min(1).max(220),
@@ -22,11 +24,12 @@ const dateTime = z.iso.datetime({ offset: true });
 const body = z.string().trim().max(3000);
 
 export const feedPostInput = z.object({
-  body: body.default(''), audience: audience.default('members'),
+  body: body.default(''), audience: audience.default('members'), commentAudience: commentAudience.default('members'), groupId: positiveId.optional(),
   link: webUrl, video: z.string().trim().max(2048).default('').transform((value) => value ? videoUrl(value) : ''),
   jobId: positiveId.optional(), celebration: celebration.optional(), poll: poll.optional(), publishAt: dateTime.optional(),
   mentionedMembers: z.array(z.string().trim().min(1).max(128)).max(5).default([]),
   mentionedCompanies: z.array(positiveId).max(5).default([]),
+  collaborators: collaboratorsInput,
   attachmentAlts: z.array(z.string().trim().max(240)).max(5).default([])
 });
 export const editFeedText = z.object({ body, audience });
@@ -65,12 +68,12 @@ async function saveAttachments(client: PoolClient, attachments: Attachment[], po
 
 async function publishPost(client: PoolClient, member: string, input: PublishedInput) {
   const { rows: [post] } = await client.query<{ id: number }>(`
-    INSERT INTO posts(author_id,body,audience,link_url,video_url,shared_job_id,celebration,mentioned_members,mentioned_companies)
-    VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),
-      (SELECT id FROM jobs WHERE id=$6),$7,
-      ARRAY(SELECT id FROM "user" WHERE id=ANY($8::text[]) AND ($10 OR "emailVerified") AND id<>$1),
-      ARRAY(SELECT id FROM professional_companies WHERE id=ANY($9::int[]))) RETURNING id`,
-  [member,input.body,input.audience,input.link,input.video,input.jobId ?? null,input.celebration ?? null,
+    INSERT INTO posts(author_id,body,audience,comment_audience,group_id,link_url,video_url,shared_job_id,celebration,mentioned_members,mentioned_companies)
+    VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),
+      (SELECT id FROM jobs WHERE id=$8),$9,
+      ARRAY(SELECT id FROM "user" WHERE id=ANY($10::text[]) AND ($12 OR "emailVerified") AND id<>$1),
+      ARRAY(SELECT id FROM professional_companies WHERE id=ANY($11::int[]))) RETURNING id`,
+  [member,input.body,input.audience,input.commentAudience,input.groupId ?? null,input.link,input.video,input.jobId ?? null,input.celebration ?? null,
     input.mentionedMembers ?? [],input.mentionedCompanies ?? [],!emailEnabled]);
   if (input.poll) {
     await client.query(`INSERT INTO post_polls(post_id,question,options,closes_at)
@@ -82,7 +85,14 @@ async function publishPost(client: PoolClient, member: string, input: PublishedI
     WHERE post.id=$1 AND (post.audience='members' OR EXISTS(SELECT 1 FROM connections c WHERE c.accepted
       AND least(c.sender,c.recipient)=least(items.id,post.author_id) AND greatest(c.sender,c.recipient)=greatest(items.id,post.author_id)))
     RETURNING user_id`, [post.id]);
-  return { id: post.id, notified: mentions.rows.map((row) => row.user_id) };
+  const collaborationRecipients = await inviteCollaborators(client,post.id,member,input.collaborators ?? []);
+  return { id: post.id, notified: [...new Set([...mentions.rows.map((row) => row.user_id),...collaborationRecipients])] };
+}
+
+async function canPostToGroup(client: PoolClient, member: string, groupId: number) {
+  return Boolean((await client.query(
+    "SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND membership='active'", [groupId,member]
+  )).rowCount);
 }
 
 export async function createFeedPost(member: string, fields: FeedPostInput, files: ResumeUpload[]) {
@@ -100,6 +110,9 @@ export async function createFeedPost(member: string, fields: FeedPostInput, file
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    if (input.groupId && !(await canPostToGroup(client, member, input.groupId))) {
+      throw new ForbiddenException('Join this group before posting to it.');
+    }
     if (input.jobId && !(await client.query('SELECT 1 FROM jobs WHERE id=$1 AND NOT closed AND moderation_hidden_at IS NULL', [input.jobId])).rowCount) {
       throw new NotFoundException('Choose an open job to share.');
     }
@@ -185,6 +198,12 @@ export async function publishDuePosts() {
       ORDER BY publish_at,id LIMIT 20 FOR UPDATE SKIP LOCKED`);
     const recipients = new Set<string>();
     for (const item of rows) {
+      if (item.payload.groupId && !(await canPostToGroup(client, item.user_id, item.payload.groupId))) {
+        await client.query('DELETE FROM scheduled_feed_posts WHERE id=$1', [item.id]);
+        await client.query("INSERT INTO notifications(user_id,message,category) VALUES ($1,'Your scheduled group post was cancelled because you are no longer a member.','Posts')", [item.user_id]);
+        recipients.add(item.user_id);
+        continue;
+      }
       const { id, notified } = await publishPost(client, item.user_id, item.payload);
       await client.query('UPDATE feed_attachments SET post_id=$2,scheduled_id=NULL WHERE scheduled_id=$1', [item.id,id]);
       await client.query('DELETE FROM scheduled_feed_posts WHERE id=$1', [item.id]);

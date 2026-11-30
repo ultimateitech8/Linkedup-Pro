@@ -4,6 +4,7 @@ import { FilesInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
+import { respondToCollaboration, searchCollaborators } from './collaborations.js';
 import {
   cancelScheduledPost, createFeedPost, editFeedText, editPostText, feedAttachment, feedPostInput, listScheduledPosts,
   scheduleUpdate, updateScheduledPost, voteInPoll
@@ -13,6 +14,7 @@ import { resumeDisposition, resumeMaxBytes, type ResumeUpload } from './resume.j
 
 const files = FilesInterceptor('attachments', 5, { limits: { fileSize: resumeMaxBytes + 1, files: 5, parts: 7, fields: 1, fieldSize: 28_000 } });
 const search = z.object({ q: z.string().trim().min(1).max(120), offset: z.coerce.number().int().min(0).max(100_000).default(0) });
+const collaboratorSearch = z.object({ type: z.enum(['people','companies']).default('people'), q: z.string().trim().max(120).default('') });
 
 @Controller('api')
 export class FeedController {
@@ -63,6 +65,20 @@ export class FeedController {
     const user = await requireUser(request);
     const { q, offset } = read(search, terms);
     return searchFeed(user.id, q, offset);
+  }
+
+  @Get('feed/collaborators')
+  async collaborators(@Req() request: Request, @Query() terms: unknown) {
+    const user = await requireUser(request);
+    const { type, q } = read(collaboratorSearch,terms);
+    return searchCollaborators(user.id,type,q);
+  }
+
+  @Post('collaborations/:id')
+  async collaboration(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const user = await requireUser(request);
+    const { action } = read(z.object({ action: z.enum(['accept','decline','remove']) }),body);
+    return respondToCollaboration(user.id,read(positiveId,id),action);
   }
 
   @Get('feed/scheduled')
