@@ -67,6 +67,7 @@ export class PlatformController {
       listDashboardPosts(user.id),
       db.query(
         `SELECT ${publicPerson}, COALESCE(p.about,'') AS about, COALESCE(p.skills,'{}') AS skills,
+          EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=u.id) AS following,
           CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 THEN 'received' ELSE 'none' END AS connection
          FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id
          LEFT JOIN connections c ON (c.sender=$1 AND c.recipient=u.id) OR (c.recipient=$1 AND c.sender=u.id)
@@ -168,6 +169,7 @@ export class PlatformController {
   async memberProfile(@Req() request: Request, @Param('id') id: string) {
     const user = await requireUser(request);
     const { rows: [profile] } = await db.query(`SELECT ${publicPerson},COALESCE(p.about,'') AS about,COALESCE(p.skills,'{}') AS skills,
+      EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=u.id) AS following,
       CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 THEN 'received' ELSE 'none' END AS connection
       FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id
       LEFT JOIN connections c ON (c.sender=$1 AND c.recipient=u.id) OR (c.sender=u.id AND c.recipient=$1)
@@ -202,7 +204,7 @@ export class PlatformController {
       @UploadedFile() upload?: ResumeUpload) {
     const user = await requireUser(request);
     const post = read(positiveId, id);
-    const action = read(z.enum(['like','bookmark','comment','report','repost']), rawAction);
+    const action = read(z.enum(['like','bookmark','comment','report','repost','dismiss']), rawAction);
     if (action === 'report') {
       const { reason } = read(z.object({ reason: reasons.default('Other') }), body ?? {});
       await reportPost(post, user.id, reason);
@@ -212,6 +214,11 @@ export class PlatformController {
     if (!access) throw new NotFoundException('This post is unavailable.');
     if (!access.canParticipate && (action === 'like' || action === 'repost')) {
       throw new ForbiddenException('This discussion is unavailable for participation.');
+    }
+    if (action === 'dismiss') {
+      await db.query(`INSERT INTO post_dismissals(post_id,user_id) VALUES ($1,$2)
+        ON CONFLICT(post_id,user_id) DO UPDATE SET dismissed_at=now()`, [post,user.id]);
+      return { ok: true };
     }
     if (action === 'comment' && !access.canComment) throw new ForbiddenException('Comments are unavailable for this post.');
     if (action === 'comment') {

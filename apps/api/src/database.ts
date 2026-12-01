@@ -191,6 +191,12 @@ export async function migrate() {
         user_id text REFERENCES "user"(id) ON DELETE CASCADE,
         PRIMARY KEY (post_id, user_id)
       );
+      CREATE TABLE IF NOT EXISTS post_dismissals (
+        post_id integer REFERENCES posts(id) ON DELETE CASCADE,
+        user_id text REFERENCES "user"(id) ON DELETE CASCADE,
+        dismissed_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (post_id, user_id)
+      );
       CREATE TABLE IF NOT EXISTS comments (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         post_id integer NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
@@ -936,6 +942,25 @@ export async function migrate() {
         user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
         share_scores boolean NOT NULL DEFAULT false
       );
+      CREATE TABLE IF NOT EXISTS discovery_news_items (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        external_key text NOT NULL UNIQUE,
+        title text NOT NULL,
+        source text NOT NULL,
+        summary text NOT NULL,
+        url text NOT NULL,
+        category text NOT NULL,
+        published_at timestamptz NOT NULL,
+        fetched_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS discovery_news_recent ON discovery_news_items(published_at DESC,id DESC);
+      CREATE TABLE IF NOT EXISTS discovery_news_reads (
+        news_id integer NOT NULL REFERENCES discovery_news_items(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        read_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY(news_id,user_id)
+      );
+      CREATE INDEX IF NOT EXISTS discovery_news_reads_item ON discovery_news_reads(news_id,read_at DESC);
       CREATE TABLE IF NOT EXISTS post_reviews (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         post_id integer REFERENCES posts(id) ON DELETE SET NULL,

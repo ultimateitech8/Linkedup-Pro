@@ -111,7 +111,9 @@ const postDetails = `
 
 export function listDashboardPosts(viewer: string) {
   return db.query(`${postDetails}
-    WHERE ${visiblePosts} AND ${canReadPost} AND (
+    WHERE ${visiblePosts} AND ${canReadPost}
+      AND NOT EXISTS (SELECT 1 FROM post_dismissals dismissal WHERE dismissal.post_id=post.id AND dismissal.user_id=$1)
+      AND (
       post.id IN (SELECT recent.id FROM posts recent
         WHERE recent.hidden_at IS NULL AND recent.company_hidden_at IS NULL AND recent.group_id IS NULL AND recent.event_id IS NULL
           AND ${canReadAudience('recent')}
@@ -146,6 +148,15 @@ export function listCompanyPosts(viewer: string, company: number) {
 
 export async function getFeedPost(viewer: string, id: number) {
   return (await db.query(`${postDetails} WHERE post.id=$2 AND ${visiblePosts} AND ${canReadPost}`, [viewer,id])).rows[0];
+}
+
+export async function listPostReactions(viewer: string, id: number) {
+  if (!(await postAccess(viewer,id))) return undefined;
+  return (await db.query(`
+    SELECT member.id,member.name,member.image,COALESCE(profile.headline,'') AS headline,reaction.kind
+    FROM reactions reaction JOIN "user" member ON member.id=reaction.user_id
+    LEFT JOIN profiles profile ON profile.user_id=member.id
+    WHERE reaction.post_id=$1 ORDER BY reaction.created_at DESC,member.name`, [id])).rows;
 }
 
 export async function searchFeed(viewer: string, query: string, offset: number) {

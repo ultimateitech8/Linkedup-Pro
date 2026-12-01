@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BriefcaseBusiness, ChevronDown, Command, Ellipsis, FlaskConical, GraduationCap, LogOut, Plus, Search, Store, X } from 'lucide-react';
+import { BriefcaseBusiness, ChevronDown, Command, Ellipsis, FlaskConical, GraduationCap, History, LogOut, Search, Store, X } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { AdvertisingView } from './advertising-view';
 import { adminHref } from './admin-navigation';
@@ -9,7 +9,7 @@ import { sendAnalyticsEvent } from './analytics-events';
 import { AnalyticsView } from './analytics-view';
 import { AiView } from './ai-view';
 import { BillingView } from './billing-view';
-import { Avatar, Brand, links, memberLinks, Notifications, workspaceLinks } from './components';
+import { Avatar, Brand, links, memberLinks, Notifications, ProfilePreview, workspaceLinks } from './components';
 import { CompaniesView } from './companies-view';
 import { api, type AccessOptions, type Action, type Dashboard, type View } from './data';
 import { WorkDialog } from './forms';
@@ -19,6 +19,7 @@ import { GroupsView } from './groups-view';
 import { Messages, type InboxTarget } from './inbox-view';
 import { courseHref, type CourseSearchResult } from './learning-data';
 import { LearningView, ProfileCertificates } from './learning-view';
+import { MemberProfileView } from './member-profile-view';
 import { PublicationsView } from './publications-view';
 import { SalesView } from './sales-view';
 import { serviceProviderHref, type ServiceSearchResult } from './service-data';
@@ -28,9 +29,11 @@ import { Home, Jobs, Network, Profile, Saved, SettingsView, type Modal } from '.
 type Snapshot = Dashboard | (AccessOptions & { me: null });
 const mobileMoreViews: View[] = ['companies', 'publications', 'learning', 'services', 'sales', 'advertising', 'analytics', 'ai', 'billing', 'games', 'saved'];
 const inMobileMore = (id: View) => mobileMoreViews.includes(id);
+const searchHistoryLimit = 8;
 
 function readView(): View {
   const name = typeof window === 'undefined' ? '' : window.location.hash.slice(1).split('?')[0];
+  if (name === 'member') return 'member';
   return links.find((item) => item.id === name)?.id ?? 'home';
 }
 
@@ -44,10 +47,13 @@ export default function DashboardPage() {
   const [recommendJobs, setRecommendJobs] = useState(false);
   const [inboxTarget, setInboxTarget] = useState<InboxTarget | null>(null);
   const [inboxRevision, setInboxRevision] = useState(0);
+  const [memberProfileId, setMemberProfileId] = useState('');
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [remoteResults, setRemoteResults] = useState<{ query: string; memberId: string; courses: CourseSearchResult[]; services: ServiceSearchResult[] }>();
   const searchInput = useRef<HTMLInputElement>(null);
+  const accountMenu = useRef<HTMLDetailsElement>(null);
   const snapshotVersion = useRef(0);
   const query = search.trim().toLowerCase();
   const memberId = dashboard?.me?.id;
@@ -58,6 +64,23 @@ export default function DashboardPage() {
   }, []);
   const searchPeople = useMemo(() => query && dashboard?.me ? dashboard.people.filter((person) =>
     `${person.name} ${person.headline}`.toLowerCase().includes(query)).slice(0, 3) : [], [dashboard, query]);
+
+  useEffect(() => {
+    if (!memberId) { setSearchHistory([]); return; }
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(`linkedup-search-history:${memberId}`) ?? '[]');
+      setSearchHistory(Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string').slice(0,searchHistoryLimit) : []);
+    } catch { setSearchHistory([]); }
+  }, [memberId]);
+
+  useEffect(() => {
+    const dismissAccountMenu = (event: PointerEvent) => {
+      const menu = accountMenu.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.removeAttribute('open');
+    };
+    document.addEventListener('pointerdown',dismissAccountMenu);
+    return () => document.removeEventListener('pointerdown',dismissAccountMenu);
+  }, []);
 
   const reload = useCallback(async () => {
     const version = ++snapshotVersion.current;
@@ -87,6 +110,8 @@ export default function DashboardPage() {
       }
       setView(currentView);
       const params = new URLSearchParams(window.location.hash.split('?')[1]);
+      const person = params.get('person');
+      setMemberProfileId(currentView === 'member' && person && /^[\w-]{1,128}$/.test(person) ? person : '');
       if (currentView === 'jobs') {
         setRecommendJobs(params.get('tab') === 'recommended');
         if (params.get('tab') === 'recommended') setArea('Explore');
@@ -95,14 +120,15 @@ export default function DashboardPage() {
         const job = params.get('job');
         if (job && /^\d{1,10}$/.test(job)) setModal({ kind: 'job', id: Number(job) });
       }
-      const person = params.get('person');
       if (currentView === 'messages') {
         const id = params.get('thread');
         const application = params.get('application');
         setInboxTarget(id && /^\d{1,10}$/.test(id) ? { id: Number(id) } : person && /^[\w-]{1,128}$/.test(person)
           ? { person, application: application && /^\d{1,10}$/.test(application) ? Number(application) : undefined } : null);
       }
-      if (currentView === 'network' && person && /^[\w-]{1,128}$/.test(person)) setModal({ kind: 'person', id: person });
+      if (currentView === 'network' && person && /^[\w-]{1,128}$/.test(person)) {
+        window.location.replace(`#member?person=${encodeURIComponent(person)}`);
+      }
     };
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -224,12 +250,31 @@ export default function DashboardPage() {
     setNotice((previous) => previous?.error ? null : previous);
     setModal(null);
   };
-  const showPerson = (id: string) => { if (id === profile.id) go('profile'); else show({ kind: 'person', id }); };
+  const showPerson = (id: string) => {
+    if (id === profile.id) go('profile');
+    else {
+      window.location.hash = `member?person=${encodeURIComponent(id)}`;
+      window.scrollTo({ top: 0 });
+    }
+  };
   const openMessages = (id: string) => { setModal(null); window.location.hash = `messages?person=${encodeURIComponent(id)}`; };
   const props = { dashboard, action, show, go, showPerson };
   const searchJobs = query ? dashboard.jobs.filter((job) => !job.closed && `${job.title} ${job.company} ${job.location}`.toLowerCase().includes(query)).slice(0, 3) : [];
   const remote = remoteResults?.query === query && remoteResults.memberId === profile.id ? remoteResults : undefined;
   const clearSearch = () => { setSearch(''); setSearchOpen(false); searchInput.current?.blur(); };
+  const rememberSearch = (value: string) => {
+    const nextValue = value.trim();
+    if (!nextValue || !memberId) return;
+    setSearchHistory((current) => {
+      const next = [nextValue,...current.filter((item) => item.toLowerCase() !== nextValue.toLowerCase())].slice(0,searchHistoryLimit);
+      window.localStorage.setItem(`linkedup-search-history:${memberId}`,JSON.stringify(next));
+      return next;
+    });
+  };
+  const clearSearchHistory = () => {
+    setSearchHistory([]);
+    if (memberId) window.localStorage.removeItem(`linkedup-search-history:${memberId}`);
+  };
   const messageCount = dashboard.notifications.filter((item) => item.category === 'Messages' && !item.seen).length;
 
   return <div className="app-shell">
@@ -253,26 +298,36 @@ export default function DashboardPage() {
           {search ? <button className="icon-btn clear-search" aria-label="Clear search" onClick={clearSearch}><X size={16} /></button> :
             <kbd><Command size={12} /> K</kbd>}
           {searchOpen && query && <div className="menu-panel search-panel">
-            {searchPeople.map((person) => <button key={person.id} onClick={() => {
-              sendAnalyticsEvent('search', { query: query.slice(0, 240), results: [person.id] });
-              clearSearch(); showPerson(person.id);
-            }}>
-              <Avatar person={person} size={29} /><span><strong>{person.name}</strong><small>{person.headline}</small></span></button>)}
-            {searchJobs.map((job) => <button key={job.id} onClick={() => { clearSearch(); show({ kind: 'job', id: job.id }); }}>
+            {searchPeople.map((person) => <ProfilePreview person={person} action={action} className="search-profile-preview" key={person.id}>
+              <button onClick={() => {
+                sendAnalyticsEvent('search', { query: query.slice(0, 240), results: [person.id] });
+                rememberSearch(search); clearSearch(); showPerson(person.id);
+              }}><Avatar person={person} size={29} /><span><strong>{person.name}</strong><small>{person.headline}</small></span></button>
+            </ProfilePreview>)}
+            {searchJobs.map((job) => <button key={job.id} onClick={() => { rememberSearch(search); clearSearch(); show({ kind: 'job', id: job.id }); }}>
               <BriefcaseBusiness size={19} /><span><strong>{job.title}</strong><small>{job.company}</small></span></button>)}
-            {remote?.courses.map((course) => <button key={`course-${course.id}`} onClick={() => { clearSearch(); window.location.hash = courseHref(course.id); }}>
+            {remote?.courses.map((course) => <button key={`course-${course.id}`} onClick={() => { rememberSearch(search); clearSearch(); window.location.hash = courseHref(course.id); }}>
               <GraduationCap size={19} /><span><strong>{course.title}</strong><small>Course · {course.category}</small></span></button>)}
-            {remote?.services.map((offer) => <button key={`service-${offer.id}`} onClick={() => { clearSearch(); window.location.hash = serviceProviderHref(offer.providerId, offer.id); }}>
+            {remote?.services.map((offer) => <button key={`service-${offer.id}`} onClick={() => { rememberSearch(search); clearSearch(); window.location.hash = serviceProviderHref(offer.providerId, offer.id); }}>
               <Store size={19} /><span><strong>{offer.title}</strong><small>Service · {offer.name}</small></span></button>)}
             {!searchPeople.length && !searchJobs.length && !remote?.courses.length && !remote?.services.length &&
               <p>{remote ? `No results for “${search.trim()}”` : 'Searching…'}</p>}
           </div>}
+          {searchOpen && !query && <div className="menu-panel search-panel search-history-panel">
+            <div className="search-history-heading"><strong>Search history</strong>
+              {searchHistory.length > 0 && <button type="button" onClick={clearSearchHistory}>Clear all</button>}</div>
+            <div className="search-history-list">
+              {searchHistory.map((item) => <button type="button" key={item} onClick={() => {
+                setSearch(item); setSearchOpen(true); searchInput.current?.focus();
+              }}><History size={17} /><span>{item}</span></button>)}
+              {!searchHistory.length && <p>No recent searches.</p>}
+            </div>
+          </div>}
         </div>
         <div className="topbar-actions">
-          <button className="button primary new-post" aria-label="New post" onClick={() => show({ kind: 'create' })}><Plus size={19} /><span>New post</span></button>
           <Notifications dashboard={dashboard} action={action} go={go} />
           <span className="topbar-divider" />
-          <details className="account post-menu">
+          <details ref={accountMenu} className="account post-menu">
             <summary aria-label="Account menu"><Avatar person={profile} size={36} /><ChevronDown size={14} /></summary>
             <div className="menu-panel"><div className="account-name"><strong>{profile.name}</strong><small>{profile.email}</small></div>
               {accountLinks.map(({ id, label, Icon }) => <button key={id} onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); go(id); }}><Icon size={17} /> {label}</button>)}
@@ -327,6 +382,8 @@ export default function DashboardPage() {
         {activeView === 'games' && <GamesView key={profile.id} shareToFeed={(draft) => show({ kind: 'create', draft })} />}
         {activeView === 'messages' && <Messages key={profile.id} dashboard={dashboard} target={inboxTarget} revision={inboxRevision} select={selectThread} />}
         {activeView === 'saved' && <Saved {...props} />}
+        {activeView === 'member' && memberProfileId && <MemberProfileView key={memberProfileId} memberId={memberProfileId}
+          dashboard={dashboard} action={action} message={openMessages} />}
         {activeView === 'profile' && <><Profile {...props} /><ProfileCertificates key={profile.id} profileId={profile.id} />
           <ProfileService key={profile.id + '-services'} memberId={profile.id} mine /></>}
         {activeView === 'settings' && <SettingsView key={profile.id} dashboard={dashboard} action={action}

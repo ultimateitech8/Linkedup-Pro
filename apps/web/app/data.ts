@@ -5,6 +5,7 @@ export type Person = {
   id: string; name: string; image: string | null; headline: string;
   location: string; about: string; skills: string[];
   connection: 'connected' | 'sent' | 'received' | 'none';
+  following?: boolean;
 };
 export type Me = Person & { email: string; connections: number; aiAvailable: boolean; isModerator: boolean; isPlatformAdmin: boolean; isLearningInstructor: boolean;
   twoFactorEnabled: boolean; publicProfile: boolean; publicSections: string[]; publicSlug: string | null; hasBanner: boolean; discoverableForHiring: boolean;
@@ -66,7 +67,7 @@ export type Dashboard = AccessOptions & {
   applications: Application[]; hiring: Hiring[]; notifications: Notification[]; messages: Message[];
   pendingProjects: (Project & { owner: string })[];
 };
-export type View = 'home' | 'network' | 'jobs' | 'companies' | 'groups' | 'events' | 'publications' | 'learning' | 'services' | 'sales' | 'advertising' | 'analytics' | 'ai' | 'billing' | 'games' | 'messages' | 'saved' | 'profile' | 'settings' | 'moderation' | 'admin';
+export type View = 'home' | 'network' | 'jobs' | 'companies' | 'groups' | 'events' | 'publications' | 'learning' | 'services' | 'sales' | 'advertising' | 'analytics' | 'ai' | 'billing' | 'games' | 'messages' | 'saved' | 'profile' | 'member' | 'settings' | 'moderation' | 'admin';
 export type Action = (path: string, body?: object, success?: string, method?: string) => Promise<boolean>;
 
 export class RequestError extends Error {

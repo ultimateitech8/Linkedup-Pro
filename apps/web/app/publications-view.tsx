@@ -104,7 +104,9 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
   useEffect(() => {
     const change = () => {
       setRoute(readRoute());
-      setWriter(null);
+      const [, parameters] = window.location.hash.split('?');
+      const createArticle = window.location.hash.startsWith('#publications') && new URLSearchParams(parameters).get('write') === 'article';
+      setWriter(createArticle ? {} : null);
       setNewsletterForm(null);
       setStatus('');
     };
@@ -152,7 +154,13 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
   }
 
   if (writer) return <ComposeArticle {...writer}
-    close={() => { setWriter(null); window.scrollTo({ top: 0 }); }}
+    close={() => {
+      setWriter(null);
+      if (new URLSearchParams(window.location.hash.split('?')[1]).get('write') === 'article') {
+        window.history.replaceState(null, '', '#publications');
+      }
+      window.scrollTo({ top: 0 });
+    }}
     save={async (form, mode) => {
       const routePath = writer.article ? `publications/articles/${writer.article.id}` : 'publications/articles';
       const saved = await api<{ id: number }>(routePath, { method: writer.article ? 'PATCH' : 'POST', body: form });

@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import {
   BadgeCheck, Bell, Bookmark, BriefcaseBusiness, Building2, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronRight, Download, Ellipsis, ExternalLink,
-  EyeOff, FileText, Flag, FolderOpen, Gamepad2, Gem, Globe2, GraduationCap, House, ImagePlus, Link2, MapPin, Megaphone, MessageCircle, Pencil, Repeat2, Search, Send, Settings, Share2, ShieldCheck, Smile, ThumbsUp, Trash2, UserRound,
+  EyeOff, FileText, Flag, Flame, FolderOpen, Gamepad2, Gem, Globe2, GraduationCap, House, ImagePlus, Info, Link2, Mail, MapPin, Megaphone, MessageCircle, Newspaper, Pencil, Repeat2, Search, Send, Settings, Share2, ShieldCheck, Smile, ThumbsUp, Trash2, TrendingUp, UserRound,
   Sparkles, Store, Target, UserRoundPlus, UsersRound, Wrench, X
 } from 'lucide-react';
-import { ago, companyImagePath, day, type Action, type CompanyBrand, type Dashboard, type Job, type Person, type Post, type PostCollaborator, type Project, type ReactionKind, type Resume, type View } from './data';
+import { ago, api, companyImagePath, day, type Action, type CompanyBrand, type Dashboard, type Job, type Person, type Post, type PostCollaborator, type Project, type ReactionKind, type Resume, type View } from './data';
 import { serviceRequestHref } from './service-data';
 import { usePostImpression } from './analytics-events';
+import { useApiResource } from './api-resource';
 import { FeedContent, FeedPostMedia, FeedText } from './feed-content';
 import { signInHref } from './public-data';
 
@@ -49,6 +50,41 @@ export function Avatar({ person, size = 40 }: { person: Pick<Person, 'name' | 'i
   const initials = person.name.trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase();
   return <span className="avatar" style={{ width: size, height: size, fontSize: Math.round(size * .34) }}>
     {person.image ? <img src={person.image} alt="" /> : initials}
+  </span>;
+}
+
+export function ProfilePreview({ person, children, action, initiallyFollowing, disabled = false, className = '' }: {
+  person: Person; children: ReactNode; action?: Action; initiallyFollowing?: boolean; disabled?: boolean; className?: string;
+}) {
+  const [following, setFollowing] = useState(initiallyFollowing ?? person.following ?? false);
+  const [followBusy, setFollowBusy] = useState(false);
+  useEffect(() => setFollowing(initiallyFollowing ?? person.following ?? false),[initiallyFollowing,person.following]);
+  const skills = Array.isArray(person.skills) ? person.skills : [];
+  const relationship = person.connection === 'connected' ? 'Connected' : person.connection === 'received' ? 'Connection request received' :
+    person.connection === 'sent' ? 'Connection request sent' : 'LinkedUp member';
+  return <span className={`profile-preview-anchor ${className}`.trim()}>
+    {children}
+    {!disabled && <span className="profile-preview-card">
+      <span className="profile-preview-identity"><Avatar person={person} size={62} /><span><strong>{person.name}</strong>
+        <small>{relationship}</small></span></span>
+      <span className="profile-preview-headline">{person.headline || 'LinkedUp member'}</span>
+      {person.about && <span className="profile-preview-about">{person.about}</span>}
+      {skills.length > 0 && <span className="profile-preview-skills">{skills.slice(0,3).map((skill) => <span key={skill}>{skill}</span>)}</span>}
+      <span className="profile-preview-meta">
+        {person.location && <span className="profile-preview-location"><MapPin size={15} /> {person.location}</span>}
+        <span>{person.connection === 'connected' ? '1st-degree connection' : 'Professional profile'}</span>
+      </span>
+      {action && <button type="button" className="profile-preview-follow" aria-pressed={following} disabled={followBusy}
+        onClick={async (event) => {
+          event.preventDefault(); event.stopPropagation();
+          if (followBusy) return;
+          const next = !following;
+          setFollowBusy(true);
+          try {
+            if (await action(`members/${person.id}/follow`,{ active: next })) setFollowing(next);
+          } finally { setFollowBusy(false); }
+        }}>{following ? <><Check size={17} /> Following</> : <><UserRoundPlus size={18} /> Follow</>}</button>}
+    </span>}
   </span>;
 }
 
@@ -116,6 +152,7 @@ const postReactions: { id: ReactionKind; label: string; emoji: string }[] = [
   { id: 'funny', label: 'Funny', emoji: '😄' }
 ];
 const commentEmojis = ['😀','😂','🥰','😊','👏','👍','🎉','🔥','✨','💜','💡','🤝'];
+type PostReactionMember = Pick<Person,'id' | 'name' | 'image' | 'headline'> & { kind: ReactionKind };
 
 function CommentMediaPreview({ file, remove }: { file: File; remove: () => void }) {
   const [source, setSource] = useState('');
@@ -170,6 +207,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
   const [shareBusy, setShareBusy] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
   const canParticipate = post.canParticipate !== false;
   const canComment = post.canComment ?? canParticipate;
   const impression = usePostImpression(post.id, dashboard.me.id, trackAnalytics && post.author.id !== dashboard.me.id && !post.canManageCompany);
@@ -180,13 +218,37 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
   const commentInput = useRef<HTMLInputElement>(null);
   const commentMediaInput = useRef<HTMLInputElement>(null);
   const commentGifInput = useRef<HTMLInputElement>(null);
+  const focusReactionMenu = useRef<HTMLDetailsElement>(null);
+  const repostMenu = useRef<HTMLDetailsElement>(null);
+  const shareMenu = useRef<HTMLDetailsElement>(null);
+  const focusShareMenu = useRef<HTMLDetailsElement>(null);
   const selectedReaction = postReactions.find((item) => item.id === post.reaction);
   const reactionCounts = post.reactionCounts ?? (post.likes ? { like: post.likes } : {});
   const visibleReactions = postReactions.filter((item) => reactionCounts[item.id])
     .sort((left, right) => (reactionCounts[right.id] ?? 0) - (reactionCounts[left.id] ?? 0)).slice(0, 3);
+  const { snapshot: reactionMembers } = useApiResource<PostReactionMember[]>(reactionsOpen ? `posts/${post.id}/reactions` : null,post.likes);
   const shareContacts = dashboard.people.filter((person) => person.connection === 'connected' &&
     (!shareQuery.trim() || `${person.name} ${person.headline}`.toLowerCase().includes(shareQuery.trim().toLowerCase())));
-  const hasFocusPreview = Boolean(post.image || post.attachments?.length || post.poll || post.video || post.sharedJob || post.link);
+  const hasFocusPreview = Boolean(post.image || post.attachments?.some((file) => file.mime.startsWith('image/')));
+  useEffect(() => {
+    if (!focused) return;
+    const dismiss = (event: PointerEvent) => {
+      const menu = focusReactionMenu.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.removeAttribute('open');
+    };
+    document.addEventListener('pointerdown',dismiss);
+    return () => document.removeEventListener('pointerdown',dismiss);
+  }, [focused]);
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      for (const menu of [repostMenu.current,shareMenu.current,focusShareMenu.current]) {
+        if (menu?.open && !menu.contains(event.target)) menu.removeAttribute('open');
+      }
+    };
+    document.addEventListener('pointerdown',dismiss);
+    return () => document.removeEventListener('pointerdown',dismiss);
+  }, []);
   async function comment(event: FormEvent) {
     event.preventDefault();
     if (!body.trim() && !commentMedia) return;
@@ -233,14 +295,51 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
       setCopyFallback(url);
     }
   }
+  function closeShareMenus() {
+    document.querySelectorAll<HTMLDetailsElement>(`#post-${post.id} .post-share-control, #post-${post.id} .post-focus-share-control`)
+      .forEach((menu) => menu.removeAttribute('open'));
+  }
+  function shareExternally(destination: 'whatsapp' | 'facebook' | 'x' | 'email') {
+    const url = postUrl();
+    const text = `${post.author.name} shared a post on LinkedUp`;
+    const links = {
+      whatsapp: `https://wa.me/?text=${encodeURIComponent(`${text}\n${url}`)}`,
+      facebook: `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`,
+      x: `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`,
+      email: `mailto:?subject=${encodeURIComponent('LinkedUp post')}&body=${encodeURIComponent(`${text}\n\n${url}`)}`
+    };
+    closeShareMenus();
+    if (destination === 'email') window.location.href = links.email;
+    else window.open(links[destination], '_blank', 'noopener,noreferrer');
+  }
+  function shareFooter() {
+    return <div className="post-share-footer">
+      <strong className="post-share-via-title">Share outside LinkedUp</strong>
+      <div className="post-share-options">
+        <button type="button" className="post-copy-link" onClick={() => void copyPostLink()}>
+          <span className="post-share-app-icon copy"><Link2 size={19} /></span>
+          <span><strong>Copy link</strong><small>{shareCopied ? 'Copied' : 'Copy post URL'}</small></span>
+        </button>
+        <div className="post-share-apps" aria-label="Share using another app">
+        <button type="button" className="post-share-app whatsapp" aria-label="Share on WhatsApp" title="WhatsApp"
+          onClick={() => shareExternally('whatsapp')}><span className="post-share-app-icon"><MessageCircle size={19} /></span><span>WhatsApp</span></button>
+        <button type="button" className="post-share-app facebook" aria-label="Share on Facebook" title="Facebook"
+          onClick={() => shareExternally('facebook')}><span className="post-share-app-icon brand-letter">f</span><span>Facebook</span></button>
+        <button type="button" className="post-share-app x-app" aria-label="Share on X" title="X"
+          onClick={() => shareExternally('x')}><span className="post-share-app-icon brand-letter">𝕏</span><span>X</span></button>
+        <button type="button" className="post-share-app email" aria-label="Share by email" title="Email"
+          onClick={() => shareExternally('email')}><span className="post-share-app-icon"><Mail size={18} /></span><span>Email</span></button>
+        </div>
+      </div>
+    </div>;
+  }
   async function shareWithContact(person: Person) {
     if (shareBusy) return;
     setShareBusy(person.id);
     try {
       const sent = await action(`messages/${person.id}`, { body: `Shared a LinkedUp post with you:\n${postUrl()}` }, `Post sent to ${person.name}`);
       if (sent) {
-        document.querySelectorAll<HTMLDetailsElement>(`#post-${post.id} .post-share-control, #post-${post.id} .post-focus-share-control`)
-          .forEach((menu) => menu.removeAttribute('open'));
+        closeShareMenus();
         setShareQuery('');
       }
     } finally { setShareBusy(null); }
@@ -276,9 +375,10 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
           alt={item.mediaType === 'image/gif' ? 'GIF comment' : 'Comment media'} loading="lazy" />}</div></div>)
       : <p className="post-focus-no-comments">No comments yet.</p>;
   }
-  return <article className="card feed-post is-focusable" id={`post-${post.id}`} ref={impression} onClick={(event) => {
+  return <article className={`card feed-post${hasFocusPreview ? ' has-focusable-image' : ''}`} id={`post-${post.id}`} ref={impression} onClick={(event) => {
+    if (!hasFocusPreview) return;
     const target = event.target;
-    if (!(target instanceof Element) || target.closest('button,a,input,textarea,select,summary,details,form,dialog,.post-actions,.post-stats,.post-comments')) return;
+    if (!(target instanceof Element) || !target.closest('img.post-image')) return;
     if (window.getSelection()?.toString()) return;
     setFocused(true);
   }}>
@@ -286,28 +386,40 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
       {post.repostedBy.id === dashboard.me.id ? 'You reposted this' : `${post.repostedBy.name} reposted this`}</p>
       {post.repostedBy.thoughts && <p className="post-repost-thoughts">{post.repostedBy.thoughts}</p>}</div>}
     <header className="post-head">
-      <button className="post-person" onClick={() => {
-        if (post.company) window.location.hash = `companies?company=${post.company.id}`;
-        else showPerson(post.author.id);
-      }}>
-        <span className="post-collaboration-avatars">
-          {post.company ? <BrandAvatar brand={post.company} size={46} /> : <Avatar person={post.author} size={46} />}
-          {collaborators.slice(0,3).map((collaborator) => <CollaborationAvatar key={collaborator.id} collaborator={collaborator} />)}
-          {collaborators.length > 3 && <span className="post-collaboration-more">+{collaborators.length - 3}</span>}
-        </span>
-        <span className="post-person-copy"><strong>{post.company?.name ?? post.author.name}</strong>
-          {collaborators.length > 0 && <span className="collaborative-post-badge"><UsersRound size={13} /> Collaborative Post</span>}
-          {collaborators.length > 0 && <small className="post-collaborator-names">with {collaborators.map((item) => item.name).join(', ')}</small>}
-          <small>{post.company ? 'Company update' : post.author.headline || 'Linkedup Pro member'}</small></span>
-      </button>
+      <div className="post-author-group">
+        <ProfilePreview person={post.author} action={action} initiallyFollowing={post.followingAuthor}
+          disabled={Boolean(post.company)} className="post-profile-preview">
+          <button className="post-person" onClick={() => {
+            if (post.company) window.location.hash = `companies?company=${post.company.id}`;
+            else showPerson(post.author.id);
+          }}>
+            <span className="post-collaboration-avatars">
+              {post.company ? <BrandAvatar brand={post.company} size={46} /> : <Avatar person={post.author} size={46} />}
+              {collaborators.slice(0,3).map((collaborator) => <CollaborationAvatar key={collaborator.id} collaborator={collaborator} />)}
+              {collaborators.length > 3 && <span className="post-collaboration-more">+{collaborators.length - 3}</span>}
+            </span>
+            <span className="post-person-copy"><strong>{post.company?.name ?? post.author.name}</strong>
+              {collaborators.length > 0 && <span className="collaborative-post-badge"><UsersRound size={13} /> Collaborative Post</span>}
+              {collaborators.length > 0 && <small className="post-collaborator-names">with {collaborators.map((item) => item.name).join(', ')}</small>}
+              <small>{post.company ? 'Company update' : post.author.headline || 'Linkedup Pro member'}</small></span>
+          </button>
+        </ProfilePreview>
+      </div>
       <span className="post-time">{ago(post.createdAt)}{post.editedAt && ' · Edited'}{post.audience === 'connections' && ' · Connections only'}</span>
+      {((post.company && !post.canManageCompany) || (!post.company && post.author.id !== dashboard.me.id)) &&
+        <button type="button" className="post-feed-follow"
+          aria-pressed={post.company ? post.followsCompany : post.followingAuthor}
+          onClick={() => void action(post.company ? `companies/${post.company.id}/follow` : `members/${post.author.id}/follow`,
+            { active: post.company ? !post.followsCompany : !post.followingAuthor })}>
+          {post.company ? post.followsCompany ? 'Following' : 'Follow' : post.followingAuthor ? 'Following' : 'Follow'}
+        </button>}
       <details className="post-menu">
         <summary className="icon-btn" aria-label="Post options"><Ellipsis size={22} /></summary>
         <div className="menu-panel">
           <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
-            void action(`posts/${post.id}/bookmark`, { active: !post.saved }, post.saved ? 'Post removed from saved' : 'Post saved');
-          }}><Bookmark size={16} /> {post.saved ? 'Remove bookmark' : 'Bookmark post'}</button>
+            void action(`posts/${post.id}/bookmark`, { active: !post.saved });
+          }}><Bookmark size={16} fill={post.saved ? 'currentColor' : 'none'} /> {post.saved ? 'Unsave post' : 'Save post'}</button>
           <button onClick={async (event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
             const url = new URL(signInHref('/#home?post=' + post.id), window.location.origin).href;
@@ -321,6 +433,10 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
             event.currentTarget.closest('details')?.removeAttribute('open');
             window.location.hash = `advertising?new=1&company=${companyId}&post=${post.id}`;
           }}><Megaphone size={16} /> Promote update</button>}
+          {!canDelete && <button onClick={(event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open');
+            void action(`posts/${post.id}/dismiss`, {}, 'Post hidden from your feed');
+          }}><EyeOff size={16} /> Not interested</button>}
           {canDelete ? <button onClick={() => action(`posts/${post.id}`, undefined, 'Post deleted', 'DELETE')}><Trash2 size={16} /> Delete post</button> :
             <button onClick={(event) => {
               event.currentTarget.closest('details')?.removeAttribute('open');
@@ -346,11 +462,13 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
     {copyStatus && <p className="muted feed-copy-status" role="status">{copyStatus}</p>}
     {copyFallback && <input aria-label="Post link" readOnly value={copyFallback} onFocus={(event) => event.currentTarget.select()} />}
     {editing && <EditFeedPost post={post} action={action} close={() => setEditing(false)} />}
-    <div className="post-stats"><span className="reaction-summary"><span className="reaction-summary-icons">
-      {visibleReactions.length ? visibleReactions.map((item) => <span key={item.id} title={item.label}>{item.emoji}</span>) :
-        <span className="like-dot"><ThumbsUp size={11} /></span>}</span>{post.likes}</span>
-      <span className="post-stats-right">{Boolean(post.repostCount) && <span>{post.repostCount} {post.repostCount === 1 ? 'repost' : 'reposts'}</span>}
-        <button onClick={() => setComments(!comments)}>{post.commentCount} {post.commentCount === 1 ? 'comment' : 'comments'}</button></span></div>
+    {post.likes > 0 && <div className="post-stats">
+      <button type="button" className="reaction-summary" aria-label="View reactions" onClick={() => setReactionsOpen(true)}>
+        <span className="reaction-summary-icons">
+          {visibleReactions.map((item) => <span key={item.id} title={item.label}>{item.emoji}</span>)}
+        </span>
+      </button>
+    </div>}
     <div className="post-actions">
       {canParticipate && <div className={`post-reaction-control${reactionDismissed ? ' reaction-dismissed' : ''}`}
         onMouseLeave={() => setReactionDismissed(false)}>
@@ -371,7 +489,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
         </button>
       </div>}
       <button aria-expanded={comments} onClick={() => setComments(!comments)}><MessageCircle size={17} /> {canComment ? 'Comment' : 'View comments'}</button>
-      {canParticipate && post.canRepost !== false && <details className="post-repost-control">
+      {canParticipate && post.canRepost !== false && <details ref={repostMenu} className="post-repost-control">
         <summary className="post-repost-button" aria-label="Repost options"><Repeat2 size={17} /> Repost</summary>
         <div className="post-repost-menu">
           <button type="button" onClick={(event) => {
@@ -388,7 +506,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
           }}><X size={17} /><span><strong>Remove repost</strong></span></button>}
         </div>
       </details>}
-      <details className="post-share-control">
+      <details ref={shareMenu} className="post-share-control">
         <summary className="post-share-button" aria-label="Share post"><Share2 size={17} /> Share</summary>
         <div className="post-share-menu">
           <div className="post-share-heading"><strong>Share with your contacts</strong><small>Send directly on LinkedUp</small></div>
@@ -402,12 +520,12 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
             </button>)}
             {!shareContacts.length && <p className="muted">No matching contacts.</p>}
           </div>
-          <button type="button" className="post-copy-link" onClick={() => void copyPostLink()}><Link2 size={17} />
-            <span><strong>Copy link</strong><small>{shareCopied ? 'Copied to clipboard' : 'Share anywhere'}</small></span>
-          </button>
+          {shareFooter()}
         </div>
       </details>
-      <button aria-pressed={post.saved} onClick={() => action(`posts/${post.id}/bookmark`, { active: !post.saved }, post.saved ? 'Post removed from saved' : 'Post saved')}><Bookmark size={17} /> {post.saved ? 'Saved' : 'Save'}</button>
+      <button aria-pressed={post.saved} onClick={() => action(`posts/${post.id}/bookmark`, { active: !post.saved })}>
+        <Bookmark size={17} fill={post.saved ? 'currentColor' : 'none'} /> {post.saved ? 'Unsave' : 'Save'}
+      </button>
     </div>
     {comments && !focused && <div className="post-comments">
       {canComment && <form className="comment-form" onSubmit={comment}><Avatar person={dashboard.me} size={32} />
@@ -436,20 +554,38 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
           {item.hasMedia && <img className="comment-media" src={`/api/comments/${item.id}/media`}
             alt={item.mediaType === 'image/gif' ? 'GIF comment' : 'Comment media'} loading="lazy" />}</div></div>)}
     </div>}
-    {focused && <Dialog title="Post" close={() => setFocused(false)} className="post-focus-dialog">
-      <div className="post-focus-layout">
-        <section className={`post-focus-preview${hasFocusPreview ? '' : ' is-text-post'}`} aria-label="Post preview">
-          {hasFocusPreview ? <>
+    {reactionsOpen && <Dialog title="Reactions" close={() => setReactionsOpen(false)} className="post-reactions-dialog">
+      <div className="post-reaction-breakdown" aria-label="Reaction totals">
+        {postReactions.filter((item) => reactionCounts[item.id]).map((item) =>
+          <span key={item.id} title={item.label}><span className={`reaction-emoji ${item.id}`}>{item.emoji}</span>
+            <strong>{reactionCounts[item.id]}</strong></span>)}
+      </div>
+      <div className="post-reaction-members">
+        {!reactionMembers && <p className="muted" role="status">Loading reactions…</p>}
+        {reactionMembers && 'error' in reactionMembers && <p className="dialog-error" role="alert">{reactionMembers.error}</p>}
+        {reactionMembers && 'data' in reactionMembers && reactionMembers.data.map((member) => {
+          const reaction = postReactions.find((item) => item.id === member.kind);
+          return <button type="button" className="post-reaction-member" key={member.id} onClick={() => {
+            setReactionsOpen(false); showPerson(member.id);
+          }}><Avatar person={member} size={42} /><span><strong>{member.name}</strong><small>{member.headline || 'LinkedUp member'}</small></span>
+            <span className={`reaction-emoji ${reaction?.id ?? 'like'}`} title={reaction?.label ?? 'Like'}>{reaction?.emoji ?? '👍'}</span>
+          </button>;
+        })}
+        {reactionMembers && 'data' in reactionMembers && !reactionMembers.data.length && <p className="muted">No reactions yet.</p>}
+      </div>
+    </Dialog>}
+    {focused && <Dialog title="Post" close={() => setFocused(false)}
+      className={`post-focus-dialog${hasFocusPreview ? '' : ' text-post-focus-dialog'}`}>
+      <div className={`post-focus-layout${hasFocusPreview ? '' : ' is-text-only'}`}>
+        {hasFocusPreview && <section className="post-focus-preview" aria-label="Post preview">
+          <>
             <FeedPostMedia post={post} action={action} openJob={openJob} />
             {post.image && <img className="post-image" src={post.image} alt="Post media" />}
-          </> : <div className="post-focus-text-card">
-            <div><Avatar person={post.author} size={42} /><span><strong>{post.author.name}</strong><small>{post.author.headline}</small></span></div>
-            {post.body ? <FeedText text={post.body} /> : <p className="muted">Shared a post.</p>}
-          </div>}
-        </section>
+          </>
+        </section>}
         <aside className="post-focus-details">
           <header className="post-focus-author"><Avatar person={post.author} size={42} />
-            <span><strong>{post.author.name}</strong><small>{post.author.headline || 'LinkedUp member'} · {ago(post.createdAt)}</small></span>
+            <span className="post-focus-author-copy"><strong>{post.author.name}</strong><small>{post.author.headline || 'LinkedUp member'} · {ago(post.createdAt)}</small></span>
             {!post.company && post.author.id !== dashboard.me.id && <button type="button" className="post-focus-follow"
               aria-pressed={post.followingAuthor} onClick={() => void action(`members/${post.author.id}/follow`,
                 { active: !post.followingAuthor },post.followingAuthor ? 'Member unfollowed' : 'Member followed')}>
@@ -467,7 +603,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
             <div className="post-focus-comment-list">{commentList()}</div>
           </section>
           <div className="post-focus-actions" aria-label="Post actions">
-            <details className="post-focus-reaction-control">
+            <details ref={focusReactionMenu} className="post-focus-reaction-control">
               <summary aria-label="React to post" title="Like" aria-disabled={!canParticipate}
                 onClick={(event) => { if (!canParticipate) event.preventDefault(); }}>
                 {selectedReaction ? <span>{selectedReaction.emoji}</span> : <ThumbsUp size={19} />}
@@ -483,7 +619,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
             </details>
             <button type="button" aria-label="Comment" title="Comment" disabled={!canComment}
               onClick={() => commentInput.current?.focus()}><MessageCircle size={19} /></button>
-            <details className="post-focus-share-control">
+            <details ref={focusShareMenu} className="post-focus-share-control">
               <summary aria-label="Share" title="Share"><Share2 size={19} /></summary>
               <div className="post-share-menu">
                 <div className="post-share-heading"><strong>Share with your contacts</strong><small>Send directly on LinkedUp</small></div>
@@ -496,14 +632,13 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
                   </button>)}
                   {!shareContacts.length && <p className="muted">No matching contacts.</p>}
                 </div>
-                <button type="button" className="post-copy-link" onClick={() => void copyPostLink()}><Link2 size={17} />
-                  <span><strong>Copy link</strong><small>{shareCopied ? 'Copied to clipboard' : 'Share anywhere'}</small></span>
-                </button>
+                {shareFooter()}
               </div>
             </details>
-            <button type="button" aria-label={post.saved ? 'Remove saved post' : 'Save post'} title={post.saved ? 'Saved' : 'Save'}
-              aria-pressed={post.saved} onClick={() => void action(`posts/${post.id}/bookmark`, { active: !post.saved },
-                post.saved ? 'Post removed from saved' : 'Post saved')}><Bookmark size={19} /></button>
+            <button type="button" aria-label={post.saved ? 'Unsave post' : 'Save post'} title={post.saved ? 'Unsave' : 'Save'}
+              aria-pressed={post.saved} onClick={() => void action(`posts/${post.id}/bookmark`, { active: !post.saved })}>
+              <Bookmark size={19} fill={post.saved ? 'currentColor' : 'none'} />
+            </button>
           </div>
         </aside>
       </div>
@@ -526,6 +661,81 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
       </form>
     </Dialog>}
   </article>;
+}
+
+type DiscoveryNews = { id: number; title: string; source: string; summary: string; url: string; category: string; publishedAt: string; readerCount: number };
+type DiscoverySidebar = {
+  news: DiscoveryNews[]; newsError: string | null;
+  trending: { hashtag: string; category: string; posts: number }[];
+  challenges: { id: 'handoff-order' | 'portfolio-mix'; title: string; category: string;
+    status: 'playing' | 'solved' | 'failed'; attempts: number; streak: number }[];
+  challengeDay: string;
+};
+const compactNumber = new Intl.NumberFormat(undefined,{ notation: 'compact', maximumFractionDigits: 1 });
+
+function HomeDiscovery() {
+  const { snapshot, refresh } = useApiResource<DiscoverySidebar>('discovery/sidebar');
+  const [showAllNews,setShowAllNews] = useState(false);
+  const [selectedNews,setSelectedNews] = useState<DiscoveryNews>();
+  const [newsDetail,setNewsDetail] = useState<DiscoveryNews>();
+  const [newsBusy,setNewsBusy] = useState(false);
+  const [newsDetailError,setNewsDetailError] = useState('');
+  const data = snapshot && 'data' in snapshot ? snapshot.data : undefined;
+  async function openNews(item: DiscoveryNews) {
+    setSelectedNews(item); setNewsDetail(undefined); setNewsDetailError(''); setNewsBusy(true);
+    try { setNewsDetail(await api<DiscoveryNews>(`discovery/news/${item.id}/open`,{ method: 'POST' })); }
+    catch (failure) { setNewsDetailError((failure as Error).message); }
+    finally { setNewsBusy(false); }
+  }
+  const completed = data?.challenges.filter((challenge) => challenge.status === 'solved').length ?? 0;
+  const streak = Math.max(0,...(data?.challenges.map((challenge) => challenge.streak) ?? []));
+  return <>
+    <section className="card discovery-card discovery-news-card">
+      <div className="discovery-heading"><span className="side-heading-icon"><Newspaper size={17} /></span>
+        <h2>LinkedUp News</h2><span className="discovery-info" title="Live attributed headlines from licensed RSS feeds"><Info size={16} /></span></div>
+      {!snapshot && <div className="discovery-loading" role="status"><span /><span /><span /></div>}
+      {snapshot && 'error' in snapshot && <div className="discovery-state"><p>{snapshot.error}</p>
+        <button type="button" className="text-link" onClick={refresh}>Try again</button></div>}
+      {data?.newsError && !data.news.length && <p className="discovery-state">{data.newsError}</p>}
+      {data && !data.newsError && !data.news.length && <p className="discovery-state">No current stories are available.</p>}
+      {data?.news.slice(0,showAllNews ? 9 : 4).map((item) => <button type="button" className="discovery-news-item"
+        key={item.id} onClick={() => void openNews(item)}><strong>{item.title}</strong>
+        <span>{item.source} · {ago(item.publishedAt)}{item.readerCount>0 && ` · ${compactNumber.format(item.readerCount)} readers`}</span></button>)}
+      {(data?.news.length ?? 0)>4 && <button type="button" className="discovery-more" onClick={() => setShowAllNews(!showAllNews)}>
+        {showAllNews ? 'Show less' : 'Show more'}</button>}
+    </section>
+    <section className="card discovery-card">
+      <div className="discovery-heading"><span className="side-heading-icon orange-icon"><TrendingUp size={17} /></span><h2>Trending Topics</h2></div>
+      {!snapshot && <div className="discovery-loading" role="status"><span /><span /></div>}
+      {snapshot && 'error' in snapshot && <p className="discovery-state">Trending topics unavailable.</p>}
+      {data && !data.trending.length && <p className="discovery-state">No professional hashtags are trending yet.</p>}
+      {data?.trending.map((topic) => <a className="trending-topic" key={topic.hashtag}
+        href={`#home?q=${encodeURIComponent(topic.hashtag)}`}><strong>{topic.hashtag}</strong>
+        <span>{topic.category} · {topic.posts} {topic.posts===1 ? 'post' : 'posts'}</span></a>)}
+    </section>
+    <section className="card discovery-card daily-challenges-card">
+      <div className="discovery-heading"><span className="side-heading-icon green-icon"><Gamepad2 size={17} /></span><h2>Daily Challenges</h2></div>
+      {data && <div className="challenge-summary"><span>{completed}/{data.challenges.length} completed</span>
+        <span><Flame size={14} /> {streak} day streak</span></div>}
+      {!snapshot && <div className="discovery-loading" role="status"><span /><span /></div>}
+      {snapshot && 'error' in snapshot && <div className="discovery-state"><p>Daily challenges unavailable.</p>
+        <button type="button" className="text-link" onClick={refresh}>Try again</button></div>}
+      {data && !data.challenges.length && <p className="discovery-state">No challenge is scheduled today.</p>}
+      {data?.challenges.map((challenge) => <a className="daily-challenge" key={challenge.id} href={`#games?game=${challenge.id}`}>
+        <span><strong>{challenge.title}</strong><small>{challenge.category}</small></span>
+        <span className={`challenge-status ${challenge.status}`}>{challenge.status==='solved' ? 'Done' : challenge.status==='failed' ? 'Finished' : 'Play'}</span>
+      </a>)}
+    </section>
+    {selectedNews && <Dialog title="LinkedUp News" close={() => { setSelectedNews(undefined); setNewsDetail(undefined); }} className="news-detail-dialog"
+      error={newsDetailError}><article className="news-detail">
+        {newsBusy && <p className="muted" role="status">Loading story summary…</p>}
+        {newsDetail && <><span className="status violet">{newsDetail.category}</span><h2>{newsDetail.title}</h2>
+          <p className="news-detail-meta">{newsDetail.source} · {ago(newsDetail.publishedAt)}
+            {newsDetail.readerCount>0 && ` · ${compactNumber.format(newsDetail.readerCount)} LinkedUp readers`}</p>
+          <p className="body-copy">{newsDetail.summary}</p>
+          <a className="button primary" href={newsDetail.url} target="_blank" rel="noopener noreferrer">Read original article</a></>}
+      </article></Dialog>}
+  </>;
 }
 
 export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
@@ -554,10 +764,13 @@ export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
     </section>}
     {suggestions.length > 0 && <section className="card side-card">
       <div className="side-heading"><span className="side-heading-icon green-icon"><UsersRound size={17} /></span><h2>People to connect with</h2></div>
-      {suggestions.map((person) => <div className="side-row person-row" key={person.id}><button onClick={() => showPerson(person.id)}>
-        <Avatar person={person} size={38} /><span className="side-row-copy"><strong>{person.name}</strong><small>{person.headline}</small></span></button>
+      {suggestions.map((person) => <div className="side-row person-row" key={person.id}><ProfilePreview person={person} action={action} className="side-profile-preview">
+        <button onClick={() => showPerson(person.id)}><Avatar person={person} size={38} />
+          <span className="side-row-copy"><strong>{person.name}</strong><small>{person.headline}</small></span></button>
+      </ProfilePreview>
         <PersonAction person={person} action={action} /></div>)}
     </section>}
+    <HomeDiscovery />
   </aside>;
 }
 

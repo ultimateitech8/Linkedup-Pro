@@ -9,7 +9,7 @@ import {
   cancelScheduledPost, createFeedPost, editFeedText, editPostText, feedAttachment, feedPostInput, listScheduledPosts,
   scheduleUpdate, updateScheduledPost, voteInPoll
 } from './feed-publishing.js';
-import { getFeedPost, searchFeed } from './posts.js';
+import { getFeedPost, listPostReactions, searchFeed } from './posts.js';
 import { resumeDisposition, resumeMaxBytes, type ResumeUpload } from './resume.js';
 
 const files = FilesInterceptor('attachments', 5, { limits: { fileSize: resumeMaxBytes + 1, files: 5, parts: 7, fields: 1, fieldSize: 28_000 } });
@@ -35,6 +35,13 @@ export class FeedController {
   @Get('posts/:id')
   async postDetails(@Req() request: Request, @Param('id') id: string) {
     const result = await getFeedPost((await requireUser(request)).id, read(positiveId, id));
+    if (!result) throw new NotFoundException('This post is unavailable.');
+    return result;
+  }
+
+  @Get('posts/:id/reactions')
+  async postReactions(@Req() request: Request, @Param('id') id: string) {
+    const result = await listPostReactions((await requireUser(request)).id,read(positiveId,id));
     if (!result) throw new NotFoundException('This post is unavailable.');
     return result;
   }

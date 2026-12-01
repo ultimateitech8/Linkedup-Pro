@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BadgeCheck, Mail, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useApiResource } from './api-resource';
 import { Dialog } from './components';
@@ -120,13 +120,21 @@ function Recommend({ id, body, action, refresh }: { id: string; body?: string; a
   </form>;
 }
 
-export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto = false, close }: {
+export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto = false, close,
+  showOwnActions = true, addRequest = 0, detailsRequest = 0, hideContact = false }: {
   id: string; viewer: string; action: Action; connected?: boolean; hasPhoto?: boolean; close?: () => void;
+  showOwnActions?: boolean; addRequest?: number; detailsRequest?: number; hideContact?: boolean;
 }) {
   const own = id === viewer;
   const [editor, setEditor] = useState<'details' | 'new' | ProfileEntry | null>(null);
   const [busySkill, setBusySkill] = useState('');
   const { snapshot, refresh } = useApiResource<ProfileDetails>(`profiles/${encodeURIComponent(id)}/details`);
+  useEffect(() => {
+    if (own && addRequest > 0) setEditor('new');
+  }, [addRequest,own]);
+  useEffect(() => {
+    if (own && detailsRequest > 0) setEditor('details');
+  }, [detailsRequest,own]);
   if (!snapshot) return <p className="muted" role="status">Loading profile sections…</p>;
   if ('error' in snapshot) return <div className="card content-card"><p role="alert">{snapshot.error}</p>
     <button className="text-link" onClick={refresh}>Try again</button></div>;
@@ -134,11 +142,11 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
   const recommendation = details.recommendations.find((item) => item.authorId === viewer);
   return <div className="profile-records">
     {!own && details.hasBanner && <img className="profile-member-banner" src={profilePicture(id, 'banner')} alt="" />}
-    {own && <div className="profile-record-actions">
+    {own && showOwnActions && <div className="profile-record-actions">
       <button className="button secondary" onClick={() => setEditor('details')}><Pencil size={16} /> Profile details and photos</button>
       <button className="button primary" onClick={() => setEditor('new')}><Plus size={17} /> Add profile section</button>
     </div>}
-    {(details.contactEmail || details.website || details.careerStatus) && <section className="card content-card profile-entry-section">
+    {!hideContact && (details.contactEmail || details.website || details.careerStatus) && <section className="card content-card profile-entry-section">
       {details.careerStatus && <span className="status green">{profileStatus[details.careerStatus]}</span>}
       {(details.contactEmail || details.website) && <h2>Contact</h2>}
       {details.contactEmail && <a className="text-link" href={`mailto:${details.contactEmail}`}><Mail size={16} />{details.contactEmail}</a>}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
@@ -200,14 +200,15 @@ function MediaEditor({ file, busy, close, rotate, crop }: {
   </section>;
 }
 
-export function FeedComposer({ dashboard, draft, jobId, action, close, error }: {
-  dashboard: Dashboard; draft?: string; jobId?: number; action: Action; close: () => void; error?: string;
+export function FeedComposer({ dashboard, draft, jobId, initial, action, close, error }: {
+  dashboard: Dashboard; draft?: string; jobId?: number; initial?: 'media' | 'poll' | 'collaborate';
+  action: Action; close: () => void; error?: string;
 }) {
-  const [type, setType] = useState<ContentType>(jobId ? 'job' : 'text');
+  const [type, setType] = useState<ContentType>(jobId ? 'job' : initial === 'poll' ? 'poll' : initial === 'media' ? 'photos' : 'text');
   const [bodyText, setBodyText] = useState(draft ?? '');
   const [destination, setDestination] = useState('members');
   const [selectedGroup, setSelectedGroup] = useState('');
-  const [collaboratorsOpen, setCollaboratorsOpen] = useState(false);
+  const [collaboratorsOpen, setCollaboratorsOpen] = useState(initial === 'collaborate');
   const [collaboratorTab, setCollaboratorTab] = useState<'people' | 'companies'>('people');
   const [collaboratorQuery, setCollaboratorQuery] = useState('');
   const [collaborators, setCollaborators] = useState<CollaboratorCandidate[]>([]);
@@ -243,6 +244,9 @@ export function FeedComposer({ dashboard, draft, jobId, action, close, error }: 
   });
 
   useEffect(() => { editor?.commands.focus('end'); }, [editor]);
+  useLayoutEffect(() => {
+    if (initial === 'media') photoInput.current?.click();
+  }, [initial]);
 
   const jobs = dashboard.jobs.filter((job) => !job.closed);
   const wantsFiles = type === 'photos' || type === 'document';

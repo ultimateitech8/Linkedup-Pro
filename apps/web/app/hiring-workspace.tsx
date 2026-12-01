@@ -74,7 +74,7 @@ function HiringRole({ job, applications, action, show, ai }: {
         <input placeholder="Search applicants by name" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       {!visible.length && <p className="muted">{applications.length ? 'No applicants match these filters.' : 'Applications will appear here as candidates apply.'}</p>}
       {visible.map((item) => <article className="candidate hiring-applicant" key={item.id}>
-        <div className="candidate-details"><button className="text-link" onClick={() => show({ kind: 'person', id: item.applicantId })}>{item.applicant}</button>
+        <div className="candidate-details"><a className="text-link" href={`#member?person=${encodeURIComponent(item.applicantId)}`}>{item.applicant}</a>
           {item.note && <p className="candidate-note">{item.note}</p>}
           <ResumeLink application={item} />
           <ScreeningAnswers answers={item.screeningAnswers} />
@@ -168,7 +168,7 @@ function CandidateDiscovery({ job, view, show, ai }: { job: Job; view: 'discover
     {result && !result.candidates.length && <p className="muted">No matching candidates.</p>}
     {result?.candidates.map((candidate) => <article className="hiring-candidate" key={candidate.id}>
       <Avatar person={candidate} size={42} />
-      <div className="candidate-details"><button className="text-link" onClick={() => show({ kind: 'person', id: candidate.id })}>{candidate.name}</button>
+      <div className="candidate-details"><a className="text-link" href={`#member?person=${encodeURIComponent(candidate.id)}`}>{candidate.name}</a>
         <p className="muted">{[candidate.headline,candidate.location].filter(Boolean).join(' · ')}</p>
         <div className="skill-list">
           {candidate.matchedSkills>0 && <span className="status violet">{candidate.matchedSkills} matching {candidate.matchedSkills===1 ? 'skill' : 'skills'}</span>}

@@ -108,7 +108,8 @@ export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, 
     setBusy(false);
   }
 
-  if (modal.kind === 'create') return <FeedComposer dashboard={dashboard} draft={modal.draft} jobId={modal.jobId} action={action} close={close} error={error} />;
+  if (modal.kind === 'create') return <FeedComposer dashboard={dashboard} draft={modal.draft} jobId={modal.jobId} initial={modal.initial}
+    action={action} close={close} error={error} />;
   if (modal.kind === 'demo') return <Dialog title={titles.demo} close={close} error={error}>
     <div className="demo-options">{[
       { id: 'alex', name: 'Alex Morgan', headline: 'Candidate and product designer' },
