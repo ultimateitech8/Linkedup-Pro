@@ -1,15 +1,16 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BadgeCheck, BriefcaseBusiness, ChartNoAxesColumn, Check, ChevronRight, Clock3, Copy, Globe2, ImagePlus, Mail, MapPin,
   Pencil, PenLine, Plus, Search, Sparkles, Star, UserRoundPlus, UsersRound
 } from 'lucide-react';
 import {
-  Avatar, Empty, FeedPost, HomeAside, JobListItem, PersonAction, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
+  Avatar, Dialog, Empty, FeedPost, HomeAside, JobListItem, PersonAction, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
 } from './components';
-import { useApiResource } from './api-resource';
+import { useApiMutation, useApiResource } from './api-resource';
 import { SponsoredPlacement } from './ad-placement';
+import { numberText, type PersonalAnalytics } from './analytics-data';
 import { ago, type Action, type Dashboard, type Person, type Post, type View } from './data';
 import { PublicProfileSettings } from './public-profile-settings';
 import { ProfileRecords } from './profile-records';
@@ -31,6 +32,13 @@ export type Modal =
 type Props = {
   dashboard: Dashboard; action: Action; show: (modal: Modal) => void; go: (view: View) => void;
   showPerson: (id: string) => void;
+};
+
+type ProfileActivityType = 'posts' | 'comments' | 'videos' | 'images' | 'articles' | 'newsletters' | 'events' | 'documents';
+type ProfileActivity = {
+  selected: ProfileActivityType;
+  options: { id: ProfileActivityType; label: string; count: number }[];
+  items: { id: string; type: string; title: string; description: string; createdAt: string; meta: string }[];
 };
 
 export function Home({ dashboard, action, show, go, showPerson }: Props) {
@@ -214,8 +222,24 @@ export function Profile({ dashboard, show, action }: Props) {
   const [addSectionRequest,setAddSectionRequest] = useState(0);
   const [detailsRequest,setDetailsRequest] = useState(0);
   const [copied,setCopied] = useState(false);
+  const [memberAboutOpen,setMemberAboutOpen] = useState(false);
+  const [photoViewerOpen,setPhotoViewerOpen] = useState(false);
+  const [bannerBusy,setBannerBusy] = useState(false);
+  const [bannerReady,setBannerReady] = useState(me.hasBanner);
+  const [bannerVersion,setBannerVersion] = useState(() => Date.now());
+  const bannerInput = useRef<HTMLInputElement>(null);
+  const [activityEditorOpen,setActivityEditorOpen] = useState(false);
+  const [activityDraft,setActivityDraft] = useState<ProfileActivityType>('posts');
+  const { snapshot: profileAnalytics } = useApiResource<PersonalAnalytics>('analytics/personal?days=30');
+  const { snapshot: profileActivity, refresh: refreshActivity } = useApiResource<ProfileActivity>('profile/activity');
+  const activityMutation = useApiMutation();
   const suggestions = dashboard.people.filter((person) => person.connection !== 'connected').slice(0,3);
-  const activity = dashboard.posts.filter((post) => !post.company && post.author.id === me.id).slice(0,3);
+  const fallbackActivity = dashboard.posts.filter((post) => !post.company && post.author.id === me.id).slice(0,3).map((post) => ({
+    id: String(post.id), type: 'post', title: post.body || (post.image || post.attachments?.length ? 'Shared new media' : 'Published an update'),
+    description: '', createdAt: post.createdAt, meta: `${post.likes} reactions · ${post.commentCount} comments`
+  }));
+  const activityData = profileActivity && 'data' in profileActivity ? profileActivity.data : undefined;
+  const activityItems = (activityData?.items ?? fallbackActivity).slice(0,3);
   const publicProjects = dashboard.projects.filter((project) => project.isPublic !== false);
   const strengthItems = [
     { label: 'Add a profile photo', complete: Boolean(me.image) },
@@ -225,7 +249,25 @@ export function Profile({ dashboard, show, action }: Props) {
     { label: 'Feature a project', complete: publicProjects.length > 0 }
   ];
   const strength = Math.round(strengthItems.filter((item) => item.complete).length / strengthItems.length * 100);
+  const suggestionCatalog = [
+    { id: 'photo', title: 'Add a professional photo', copy: 'Help people recognize you across LinkedUp.', complete: Boolean(me.image), target: 'details' as const, Icon: ImagePlus },
+    { id: 'headline', title: 'Strengthen your headline', copy: 'Summarize your role and the value you bring.', complete: Boolean(me.headline.trim()), target: 'profile' as const, Icon: PenLine },
+    { id: 'about', title: 'Tell your professional story', copy: 'Add an About section that highlights your experience.', complete: Boolean(me.about.trim()), target: 'profile' as const, Icon: Sparkles },
+    { id: 'skills', title: 'Show your strongest skills', copy: 'Skills help your profile appear in relevant searches.', complete: me.skills.length > 0, target: 'profile' as const, Icon: BadgeCheck },
+    { id: 'project', title: 'Feature your best work', copy: 'Add a project and explain the contribution you made.', complete: publicProjects.length > 0, target: 'project' as const, Icon: Star }
+  ];
+  const missingSuggestions = suggestionCatalog.filter((item) => !item.complete).slice(0,3);
+  const profileSuggestions = missingSuggestions.length ? missingSuggestions : [{
+    id: 'refresh', title: 'Keep your profile fresh', copy: 'Review your details and add your latest achievement.',
+    complete: false, target: 'profile' as const, Icon: Sparkles
+  }];
   const profilePath = `/people/${encodeURIComponent(me.publicSlug ?? me.id)}`;
+  const joinedLabel = new Intl.DateTimeFormat('en',{ month: 'long', year: 'numeric' }).format(new Date(me.joinedAt));
+
+  useEffect(() => {
+    if (activityData) setActivityDraft(activityData.selected);
+  }, [activityData]);
+  useEffect(() => setBannerReady(me.hasBanner),[me.hasBanner]);
 
   async function copyProfile() {
     try {
@@ -233,6 +275,31 @@ export function Profile({ dashboard, show, action }: Props) {
       setCopied(true);
       window.setTimeout(() => setCopied(false),1800);
     } catch { setCopied(false); }
+  }
+
+  function openSuggestion(target: 'details' | 'profile' | 'project') {
+    if (target === 'details') setDetailsRequest((value) => value + 1);
+    else show({ kind: target });
+  }
+
+  async function saveActivityPreference() {
+    const saved = await activityMutation.save('profile/activity',{ type: activityDraft },'PATCH');
+    if (!saved) return;
+    refreshActivity();
+    setActivityEditorOpen(false);
+  }
+
+  async function uploadBackground(file: File) {
+    if (bannerBusy) return;
+    const body = new FormData();
+    body.set('image',file);
+    setBannerBusy(true);
+    try {
+      if (await action('profile/media/banner',body,'Background image saved','PUT')) {
+        setBannerReady(true);
+        setBannerVersion(Date.now());
+      }
+    } finally { setBannerBusy(false); }
   }
 
   return <div className="profile-page-shell">
@@ -244,13 +311,30 @@ export function Profile({ dashboard, show, action }: Props) {
     <div className="profile-page-layout">
       <div className="profile-page-main">
         <section className="card profile-page-hero">
-          <div className="profile-pattern">{me.hasBanner
-            ? <img src={profilePicture(me.id, 'banner')} alt="" className="profile-banner-photo" />
-            : <><span /><span /><span /></>}</div>
+          <div className="profile-pattern">{bannerReady
+            ? <img src={`${profilePicture(me.id, 'banner')}?v=${bannerVersion}`} alt="Profile background" className="profile-banner-photo" />
+            : <><span /><span /><span /></>}
+            <input ref={bannerInput} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) void uploadBackground(file);
+            }} />
+            <button className="profile-background-action" type="button" disabled={bannerBusy} onClick={() => bannerInput.current?.click()}
+              aria-label={bannerBusy ? 'Uploading background' : bannerReady ? 'Change background image' : 'Add background image'}
+              title={bannerReady ? 'Change background image' : 'Add background image'}>
+              <ImagePlus size={18} /><span className="sr-only">{bannerBusy ? 'Uploading background' : bannerReady ? 'Change background image' : 'Add background image'}</span>
+            </button>
+          </div>
           <div className="profile-page-hero-body">
-            <div className="avatar-border"><Avatar person={me} size={104} /></div>
+            <button className="icon-btn profile-hero-edit-icon" type="button" aria-label="Edit profile" title="Edit profile"
+              onClick={() => show({ kind: 'profile' })}><Pencil size={18} /></button>
+            {me.image ? <button className="avatar-border profile-photo-trigger" type="button" onClick={() => setPhotoViewerOpen(true)}
+              aria-label={`Open ${me.name}'s profile photo`} title="View profile photo"><Avatar person={me} size={104} /></button> :
+              <div className="avatar-border"><Avatar person={me} size={104} /></div>}
             <div className="profile-page-identity">
-              <h1>{me.name}{me.publicProfile && <BadgeCheck size={20} aria-label="Public profile" />}</h1>
+              <h1><button type="button" className="profile-member-name" onClick={() => setMemberAboutOpen(true)}
+                aria-label={`About ${me.name}`} title="About this member">{me.name}</button>
+                {me.publicProfile && <BadgeCheck size={20} aria-label="Public profile" />}</h1>
               <p>{me.headline || 'Linkedup Pro member'}</p>
               <div className="profile-page-meta">
                 {me.location && <span><MapPin size={15} /> {me.location}</span>}
@@ -264,6 +348,31 @@ export function Profile({ dashboard, show, action }: Props) {
               <button className="button secondary" onClick={() => void copyProfile()}><Copy size={16} /> {copied ? 'Copied' : 'Copy link'}</button>
             </div>
           </div>
+        </section>
+
+        <section className="card content-card profile-suggestions-card">
+          <div className="profile-suggestions-heading"><div><h2>Suggested for you</h2><p>Personalized ways to make your profile stronger.</p></div>
+            <span><Sparkles size={15} /> Private to you</span></div>
+          <div className="profile-suggestions-grid">{profileSuggestions.map(({ id, title, copy, target, Icon }) => <article key={id}>
+            <span className="profile-suggestion-icon"><Icon size={20} /></span>
+            <div><h3>{title}</h3><p>{copy}</p></div>
+            <button className="button secondary compact" onClick={() => openSuggestion(target)}>
+              {target === 'project' ? 'Add project' : target === 'details' ? 'Add photo' : 'Update profile'}
+            </button>
+          </article>)}</div>
+        </section>
+
+        <section className="card content-card profile-analytics-card">
+          <div className="profile-analytics-heading"><div><h2><ChartNoAxesColumn size={19} /> Analytics</h2>
+            <p>Private performance insights from the last 30 days.</p></div><a className="text-link" href="#analytics">View all analytics</a></div>
+          {!profileAnalytics && <div className="profile-analytics-loading" aria-label="Loading profile analytics"><span /><span /><span /><span /></div>}
+          {profileAnalytics && 'error' in profileAnalytics && <p className="profile-analytics-error" role="alert">Analytics could not be loaded right now.</p>}
+          {profileAnalytics && 'data' in profileAnalytics && <dl className="profile-analytics-metrics">
+            <div><dt>Profile views</dt><dd>{numberText(profileAnalytics.data.profile.views)}</dd><small>{numberText(profileAnalytics.data.profile.visitors)} unique visitors</small></div>
+            <div><dt>Search appearances</dt><dd>{numberText(profileAnalytics.data.profile.appearances)}</dd><small>LinkedUp search results</small></div>
+            <div><dt>Post impressions</dt><dd>{numberText(profileAnalytics.data.content.impressions)}</dd><small>{numberText(profileAnalytics.data.content.reach)} members reached</small></div>
+            <div><dt>Engagements</dt><dd>{numberText(profileAnalytics.data.content.likes + profileAnalytics.data.content.comments)}</dd><small>{numberText(profileAnalytics.data.content.likes)} reactions · {numberText(profileAnalytics.data.content.comments)} comments</small></div>
+          </dl>}
         </section>
 
         <section className="card content-card profile-page-about">
@@ -288,12 +397,20 @@ export function Profile({ dashboard, show, action }: Props) {
         </section>
 
         <section className="card content-card profile-activity-card">
-          <div className="section-heading"><div><h2><Sparkles size={19} /> Activity</h2><p className="muted">Your latest LinkedUp posts.</p></div>
-            <a className="text-link" href="#home">View feed</a></div>
-          {activity.length ? <div className="profile-activity-list">{activity.map((post) => <article key={post.id}>
-            <span>{ago(post.createdAt)}</span><p>{post.body || (post.image || post.attachments?.length ? 'Shared new media' : 'Published an update')}</p>
-            <small>{post.likes} reactions · {post.commentCount} comments</small>
-          </article>)}</div> : <p className="muted profile-empty-copy">Your published posts will appear here.</p>}
+          <div className="section-heading"><div><h2><Sparkles size={19} /> Activity</h2><p className="muted">
+            <strong>{numberText(me.followers ?? 0)} followers</strong><span> · </span><strong>{numberText(me.followingCount ?? 0)} following</strong>
+            <span> · Showing {activityData?.options.find((option) => option.id === activityData.selected)?.label ?? 'Posts'}.</span>
+          </p></div><div className="profile-activity-actions">
+            <button className="icon-btn profile-activity-edit" type="button" aria-label="Choose activity content" title="Edit activity view"
+              onClick={() => { setActivityDraft(activityData?.selected ?? 'posts'); setActivityEditorOpen(true); }}><Pencil size={17} /></button>
+            <button className="button primary compact" onClick={() => show({ kind: 'create' })}><Plus size={16} /> Create post</button>
+            <a className="text-link" href="#home">View feed</a>
+          </div></div>
+          {profileActivity && 'error' in profileActivity && <p className="profile-analytics-error" role="alert">Activity could not be loaded right now.</p>}
+          {activityItems.length ? <div className="profile-activity-list">{activityItems.map((item) => <article key={`${item.type}-${item.id}`}>
+            <span>{ago(item.createdAt)}</span><p>{item.title}</p>{item.description && <em>{item.description}</em>}
+            <small>{item.meta}</small>
+          </article>)}</div> : <p className="muted profile-empty-copy">No {activityData?.selected ?? 'post'} activity in the past 360 days.</p>}
         </section>
       </div>
 
@@ -329,6 +446,56 @@ export function Profile({ dashboard, show, action }: Props) {
         </section>
       </aside>
     </div>
+    {activityEditorOpen && <Dialog title="What content do you want to show first?" close={() => setActivityEditorOpen(false)}
+      error={activityMutation.error} className="activity-preference-dialog">
+      <p className="activity-preference-intro">Choose the activity visitors see first. Recent activity includes content from the past 360 days.</p>
+      <fieldset className="activity-preference-options" disabled={activityMutation.busy}>
+        <legend className="sr-only">Activity content type</legend>
+        {(activityData?.options ?? ([
+          { id: 'posts', label: 'Posts', count: 0 }, { id: 'comments', label: 'Comments', count: 0 },
+          { id: 'videos', label: 'Videos', count: 0 }, { id: 'images', label: 'Images', count: 0 },
+          { id: 'articles', label: 'Articles', count: 0 }, { id: 'newsletters', label: 'Newsletters', count: 0 },
+          { id: 'events', label: 'Events', count: 0 }, { id: 'documents', label: 'Documents', count: 0 }
+        ] satisfies ProfileActivity['options'])).map((option) => <label key={option.id} className={activityDraft === option.id ? 'selected' : ''}>
+          <input type="radio" name="profile-activity" value={option.id} checked={activityDraft === option.id}
+            onChange={() => setActivityDraft(option.id)} />
+          <span><strong>{option.label}</strong><small>{option.count
+            ? `${numberText(option.count)} ${option.count === 1 ? 'item' : 'items'} in the past 360 days`
+            : 'No activity in the past 360 days'}</small></span>
+        </label>)}
+      </fieldset>
+      <div className="dialog-footer"><button className="button secondary" type="button" onClick={() => setActivityEditorOpen(false)}>Cancel</button>
+        <button className="button primary" type="button" disabled={activityMutation.busy} onClick={() => void saveActivityPreference()}>
+          {activityMutation.busy ? 'Saving…' : 'Save'}</button></div>
+    </Dialog>}
+    {memberAboutOpen && <Dialog title="About this member" close={() => setMemberAboutOpen(false)} className="member-about-dialog">
+      <section className="member-about-section" aria-labelledby="member-account-history">
+        <h3 id="member-account-history">Account history</h3>
+        <dl className="member-history-list">
+          <div><span className="member-history-icon"><Clock3 size={18} /></span><div><dt>Joined LinkedUp</dt><dd>{joinedLabel}</dd></div></div>
+          <div><span className="member-history-icon"><Pencil size={18} /></span><div><dt>Profile details</dt><dd>Updated {ago(me.profileUpdatedAt)}</dd></div></div>
+          <div><span className="member-history-icon"><ImagePlus size={18} /></span><div><dt>Profile photo</dt><dd>{me.image ? 'Photo added' : 'No profile photo added'}</dd></div></div>
+        </dl>
+      </section>
+      <section className="member-about-section member-verification-section" aria-labelledby="member-verifications">
+        <h3 id="member-verifications">Verifications <BadgeCheck size={21} /></h3>
+        <div className={`member-verification-status ${me.emailVerified ? 'verified' : 'pending'}`}>
+          <span><Mail size={19} /></span><div><strong>Email address</strong>
+            <p>{me.emailVerified ? 'Verified by LinkedUp' : 'Not verified yet'}</p></div>
+          <b>{me.emailVerified ? 'Verified' : 'Pending'}</b>
+        </div>
+        <div className={`member-verification-status ${me.publicProfile ? 'verified' : 'private'}`}>
+          <span><Globe2 size={19} /></span><div><strong>Profile visibility</strong>
+            <p>{me.publicProfile ? 'Public profile is available' : 'Profile is visible to signed-in members'}</p></div>
+          <b>{me.publicProfile ? 'Public' : 'Private'}</b>
+        </div>
+        <p className="member-verification-note">LinkedUp only shows verification completed through its own account system. Government ID verification is not claimed unless it has been completed and recorded.</p>
+      </section>
+      <div className="dialog-footer"><button className="button primary" type="button" onClick={() => setMemberAboutOpen(false)}>Done</button></div>
+    </Dialog>}
+    {photoViewerOpen && me.image && <Dialog title={`${me.name}'s profile photo`} close={() => setPhotoViewerOpen(false)} className="profile-photo-dialog">
+      <div className="profile-photo-viewer"><img src={me.image} alt={`${me.name}'s profile photo`} /></div>
+    </Dialog>}
   </div>;
 }
 

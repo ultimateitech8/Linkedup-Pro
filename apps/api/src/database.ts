@@ -204,6 +204,12 @@ export async function migrate() {
         body text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
       );
+      CREATE TABLE IF NOT EXISTS profile_activity_preferences (
+        user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+        content_type text NOT NULL DEFAULT 'posts'
+          CHECK (content_type IN ('posts','comments','videos','images','articles','newsletters','events','documents')),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
       CREATE TABLE IF NOT EXISTS connections (
         sender text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
         recipient text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,

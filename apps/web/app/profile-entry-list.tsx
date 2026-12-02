@@ -2,8 +2,9 @@ import type { ReactNode } from 'react';
 import { entryDate, recordTypes, type ProfileArticle, type ProfileEntry, type RecordKind } from './profile-records-data';
 import { signInHref } from './public-data';
 
-export function EntryList({ entries, controls, showEmpty = false }: {
-  entries: ProfileEntry[]; controls?: (entry: ProfileEntry) => ReactNode; showEmpty?: boolean;
+export function EntryList({ entries, controls, add, showEmpty = false }: {
+  entries: ProfileEntry[]; controls?: (entry: ProfileEntry) => ReactNode;
+  add?: (kind: RecordKind, entries: ProfileEntry[]) => ReactNode; showEmpty?: boolean;
 }) {
   const kinds = Object.keys(recordTypes) as RecordKind[];
   return <>
@@ -11,7 +12,7 @@ export function EntryList({ entries, controls, showEmpty = false }: {
       const section = entries.filter((entry) => entry.kind === kind);
       if ((!showEmpty && kind === 'translation') || (!section.length && !(showEmpty && (kind === 'experience' || kind === 'education')))) return null;
       return <section className="card content-card profile-entry-section" key={kind}>
-        <h2>{recordTypes[kind].heading}</h2>
+        <div className="profile-entry-heading"><h2>{recordTypes[kind].heading}</h2>{add?.(kind,section)}</div>
         {section.length ? <ul className="profile-entry-list">{section.map((entry) => <li key={entry.id}>
           <div><h3>{entry.title}</h3>{entry.organization && <p className="muted">{entry.organization}</p>}
             {entry.startMonth && <p className="profile-entry-date">{entryDate(entry.startMonth)}

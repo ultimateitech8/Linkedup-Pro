@@ -7,9 +7,9 @@ export type Person = {
   connection: 'connected' | 'sent' | 'received' | 'none';
   following?: boolean;
 };
-export type Me = Person & { email: string; connections: number; aiAvailable: boolean; isModerator: boolean; isPlatformAdmin: boolean; isLearningInstructor: boolean;
+export type Me = Person & { email: string; connections: number; followers: number; followingCount: number; aiAvailable: boolean; isModerator: boolean; isPlatformAdmin: boolean; isLearningInstructor: boolean;
   twoFactorEnabled: boolean; publicProfile: boolean; publicSections: string[]; publicSlug: string | null; hasBanner: boolean; discoverableForHiring: boolean;
-  onboardingStatus?: OnboardingStatus };
+  joinedAt: string; profileUpdatedAt: string; emailVerified: boolean; onboardingStatus?: OnboardingStatus };
 export type CompanyBrand = { id: number; name: string; hasLogo: boolean; updatedAt: string };
 export type PostCollaborator = {
   id: number; kind: 'person' | 'company'; targetId: string; name: string; headline: string; image: string | null;

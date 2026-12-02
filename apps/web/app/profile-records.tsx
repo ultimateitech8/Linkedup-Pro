@@ -1,15 +1,15 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { BadgeCheck, Mail, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BadgeCheck, Mail, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useApiResource } from './api-resource';
 import { Dialog } from './components';
 import { type Action } from './data';
 import { EntryList, ProfilePublications, RecommendationList } from './profile-entry-list';
 import { profilePicture, profileStatus, recordTypes, type ProfileDetails, type ProfileEntry, type RecordKind } from './profile-records-data';
 
-function RecordEditor({ entry, action, close, done }: { entry?: ProfileEntry; action: Action; close: () => void; done: () => void }) {
-  const [kind, setKind] = useState<RecordKind>(entry?.kind ?? 'experience');
+function RecordEditor({ entry, initialKind, action, close, done }: { entry?: ProfileEntry; initialKind?: RecordKind; action: Action; close: () => void; done: () => void }) {
+  const [kind, setKind] = useState<RecordKind>(entry?.kind ?? initialKind ?? 'experience');
   const [current, setCurrent] = useState(Boolean(entry?.current));
   const [busy, setBusy] = useState(false);
   const fields = recordTypes[kind];
@@ -29,9 +29,9 @@ function RecordEditor({ entry, action, close, done }: { entry?: ProfileEntry; ac
       }
     } finally { setBusy(false); }
   }
-  return <Dialog title={entry ? 'Edit profile section' : 'Add profile section'} close={close}>
+  return <Dialog title={entry ? 'Edit profile section' : initialKind ? `Add ${recordTypes[initialKind].heading.toLowerCase()}` : 'Add profile section'} close={close}>
     <form className="field-form" onSubmit={submit}>
-      {!entry && <label>Section<select value={kind} onChange={(event) => { setKind(event.target.value as RecordKind); setCurrent(false); }}>
+      {!entry && !initialKind && <label>Section<select value={kind} onChange={(event) => { setKind(event.target.value as RecordKind); setCurrent(false); }}>
         {Object.entries(recordTypes).map(([id, type]) => <option key={id} value={id}>{type.heading}</option>)}
       </select></label>}
       <label>{fields.title}<input name="title" key={kind} maxLength={120} defaultValue={entry?.title} required /></label>
@@ -48,6 +48,43 @@ function RecordEditor({ entry, action, close, done }: { entry?: ProfileEntry; ac
       <div className="dialog-footer"><button type="button" className="button secondary" onClick={close}>Cancel</button>
         <button className="button primary" disabled={busy}>Save section</button></div>
     </form>
+  </Dialog>;
+}
+
+function SkillEditor({ skills, mode, action, close, done }: {
+  skills: string[]; mode: 'add' | 'edit'; action: Action; close: () => void; done: () => void;
+}) {
+  const [items,setItems] = useState(skills);
+  const [draft,setDraft] = useState('');
+  const [busy,setBusy] = useState(false);
+  function addSkill() {
+    const value = draft.trim();
+    if (!value || items.some((skill) => skill.toLowerCase() === value.toLowerCase()) || items.length >= 20) return;
+    setItems((current) => [...current,value]);
+    setDraft('');
+  }
+  async function save() {
+    if (busy) return;
+    const value = draft.trim();
+    const next = value && !items.some((skill) => skill.toLowerCase() === value.toLowerCase()) && items.length < 20
+      ? [...items,value] : items;
+    setBusy(true);
+    try {
+      if (await action('profile/skills',{ skills: next },'Skills saved','PATCH')) { done(); close(); }
+    } finally { setBusy(false); }
+  }
+  return <Dialog title={mode === 'add' ? 'Add skills' : 'Edit skills'} close={close} className="profile-skill-editor-dialog">
+    <p className="muted profile-skill-editor-copy">Add up to 20 skills that represent your professional strengths.</p>
+    <div className="profile-skill-add-row"><input value={draft} maxLength={50} autoFocus placeholder="Enter a skill"
+      onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+        if (event.key === 'Enter') { event.preventDefault(); addSkill(); }
+      }} /><button className="button secondary" type="button" disabled={!draft.trim() || items.length >= 20} onClick={addSkill}><Plus size={16} /> Add</button></div>
+    {items.length ? <div className="profile-skill-editor-list">{items.map((skill) => <span key={skill}>{skill}<button type="button"
+      aria-label={`Remove ${skill}`} onClick={() => setItems((current) => current.filter((item) => item !== skill))}><X size={14} /></button></span>)}</div> :
+      <p className="profile-skill-editor-empty">No skills added yet.</p>}
+    <div className="profile-skill-editor-count">{items.length}/20 skills</div>
+    <div className="dialog-footer"><button className="button secondary" type="button" onClick={close}>Cancel</button>
+      <button className="button primary" type="button" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save skills'}</button></div>
   </Dialog>;
 }
 
@@ -126,7 +163,9 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
   showOwnActions?: boolean; addRequest?: number; detailsRequest?: number; hideContact?: boolean;
 }) {
   const own = id === viewer;
-  const [editor, setEditor] = useState<'details' | 'new' | ProfileEntry | null>(null);
+  const [editor, setEditor] = useState<'details' | 'new' | { newKind: RecordKind } | ProfileEntry | null>(null);
+  const [manageKind,setManageKind] = useState<RecordKind | null>(null);
+  const [skillEditor,setSkillEditor] = useState<'add' | 'edit' | null>(null);
   const [busySkill, setBusySkill] = useState('');
   const { snapshot, refresh } = useApiResource<ProfileDetails>(`profiles/${encodeURIComponent(id)}/details`);
   useEffect(() => {
@@ -153,15 +192,26 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
       {details.website && <a className="text-link" href={details.website} target="_blank" rel="noopener noreferrer">Visit website</a>}
     </section>}
     <ProfilePublications entries={details.articles} open={close} />
-    <EntryList entries={details.entries} showEmpty={own} controls={own ? (entry) => <div className="profile-record-actions">
+    <EntryList entries={details.entries} showEmpty={own} add={own ? (kind,section) => kind === 'experience' || kind === 'education' ?
+      <div className="profile-entry-header-actions">
+        <button className="icon-btn profile-entry-add" type="button" aria-label={`Add ${kind}`} title={`Add ${kind}`}
+          onClick={() => setEditor({ newKind: kind })}><Plus size={18} /></button>
+        {kind === 'education' && <button className="icon-btn profile-entry-edit" type="button"
+          aria-label="Edit education" title="Edit education" onClick={() => setManageKind('education')}><Pencil size={17} /></button>}
+      </div> : null : undefined}
+      controls={own ? (entry) => <div className="profile-record-actions">
       <button className="icon-btn" aria-label={`Edit ${entry.title}`} onClick={() => setEditor(entry)}><Pencil size={17} /></button>
       <button className="icon-btn" aria-label={`Remove ${entry.title}`} onClick={async () => {
         if (window.confirm(`Remove ${entry.title} from your profile?`)  &&
             await action(`profile/entries/${entry.id}`, undefined, 'Profile section removed', 'DELETE')) refresh();
       }}><Trash2 size={16} /></button>
     </div> : undefined} />
-    {details.skills.length > 0 && <section className="card content-card profile-entry-section"><h2>Skills</h2>
-      <ul className="profile-skill-rows">{details.skills.map(({ skill, count, endorsed }, index) => <li key={skill + index}>
+    {(details.skills.length > 0 || own) && <section className="card content-card profile-entry-section">
+      <div className="profile-entry-heading"><h2>Skills</h2>{own && <div className="profile-entry-header-actions">
+        <button className="icon-btn profile-entry-add" type="button" aria-label="Add skill" title="Add skill" onClick={() => setSkillEditor('add')}><Plus size={18} /></button>
+        <button className="icon-btn profile-entry-edit" type="button" aria-label="Edit skills" title="Edit skills" onClick={() => setSkillEditor('edit')}><Pencil size={17} /></button>
+      </div>}</div>
+      {details.skills.length > 0 ? <ul className="profile-skill-rows">{details.skills.map(({ skill, count, endorsed }, index) => <li key={skill + index}>
         <span><strong>{skill}</strong><small>{count} {count === 1 ? 'endorsement' : 'endorsements'}</small></span>
         {!own && (connected || endorsed) && <button className="button secondary compact" aria-pressed={endorsed}
           disabled={Boolean(busySkill)} onClick={async () => {
@@ -171,7 +221,7 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
                 endorsed ? 'Endorsement removed' : 'Skill endorsed', 'PUT')) refresh();
             } finally { setBusySkill(''); }
           }}><BadgeCheck size={15} />{endorsed ? 'Endorsed' : 'Endorse'}<span className="sr-only"> {skill}</span></button>}
-      </li>)}</ul>
+      </li>)}</ul> : <p className="muted">Add skills to highlight your professional strengths.</p>}
     </section>}
     {(details.recommendations.length > 0 || connected) && <section className="card content-card profile-entry-section">
       <h2>Recommendations</h2>
@@ -183,6 +233,23 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
       {!own && connected && <Recommend id={id} body={recommendation?.body} action={action} refresh={refresh} />}
     </section>}
     {editor === 'details' && <ProfileEditor details={details} hasPhoto={hasPhoto} action={action} close={() => setEditor(null)} refresh={refresh} />}
-    {editor && editor !== 'details' && <RecordEditor entry={editor === 'new' ? undefined : editor} action={action} done={refresh} close={() => setEditor(null)} />}
+    {manageKind && <Dialog title={`Edit ${recordTypes[manageKind].heading.toLowerCase()}`} close={() => setManageKind(null)} className="profile-section-manager-dialog">
+      <p className="muted profile-section-manager-copy">Choose the entry you want to update.</p>
+      <div className="profile-section-manager">{details.entries.filter((entry) => entry.kind === manageKind).map((entry) => <button
+        type="button" key={entry.id} onClick={() => { setManageKind(null); setEditor(entry); }}>
+        <span><strong>{entry.title}</strong>{entry.organization && <small>{entry.organization}</small>}</span><Pencil size={17} />
+      </button>)}</div>
+      {!details.entries.some((entry) => entry.kind === manageKind) && <div className="profile-section-manager-empty">
+        <p>No education entries have been added yet.</p><button className="button secondary" type="button" onClick={() => {
+          setManageKind(null); setEditor({ newKind: manageKind });
+        }}><Plus size={16} /> Add education</button></div>}
+      <div className="dialog-footer"><button className="button secondary" type="button" onClick={() => setManageKind(null)}>Close</button></div>
+    </Dialog>}
+    {skillEditor && <SkillEditor skills={details.skills.map((item) => item.skill)} mode={skillEditor} action={action}
+      done={refresh} close={() => setSkillEditor(null)} />}
+    {editor && editor !== 'details' && <RecordEditor
+      entry={editor === 'new' || 'newKind' in editor ? undefined : editor}
+      initialKind={editor !== 'new' && 'newKind' in editor ? editor.newKind : undefined}
+      action={action} done={refresh} close={() => setEditor(null)} />}
   </div>;
 }

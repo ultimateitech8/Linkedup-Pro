@@ -26,6 +26,7 @@ const personId = text(128);
 const optionalUrl = z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(2048)]).default('');
 const reasons = z.enum(['Spam', 'Harassment', 'Fraud or impersonation', 'Inappropriate content', 'Other']);
 const reaction = z.enum(['like','celebrate','support','love','insightful','funny']);
+const profileActivityType = z.enum(['posts','comments','videos','images','articles','newsletters','events','documents']);
 const publicPerson = 'u.id, u.name, u.image, COALESCE(p.headline, \'\') AS headline, COALESCE(p.location, \'\') AS location';
 
 @Controller('api')
@@ -58,10 +59,13 @@ export class PlatformController {
     const [profile, posts, people, jobs, projects, applications, notifications, messages, pendingProjects, hiring] = await Promise.all([
       db.query(
         `SELECT ${publicPerson}, COALESCE(about,'') AS about, COALESCE(skills,'{}') AS skills,u."onboardingStatus",
+          u."createdAt" AS "joinedAt",u."updatedAt" AS "profileUpdatedAt",u."emailVerified" AS "emailVerified",
           COALESCE(p.public_profile,false) AS "publicProfile",COALESCE(p.public_sections,'{}') AS "publicSections",p.public_slug AS "publicSlug",
           COALESCE(p.discoverable_for_hiring,false) AS "discoverableForHiring",
           EXISTS(SELECT 1 FROM profile_media m WHERE m.user_id=u.id AND m.kind='banner') AS "hasBanner",
-          (SELECT count(*)::int FROM connections WHERE accepted AND (sender=u.id OR recipient=u.id)) AS connections
+          (SELECT count(*)::int FROM connections WHERE accepted AND (sender=u.id OR recipient=u.id)) AS connections,
+          (SELECT count(*)::int FROM member_followers follower WHERE follower.followed_id=u.id) AS followers,
+          (SELECT count(*)::int FROM member_followers follower WHERE follower.follower_id=u.id) AS "followingCount"
          FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.id=$1`, [user.id]
       ),
       listDashboardPosts(user.id),
@@ -150,6 +154,82 @@ export class PlatformController {
       client.release();
     }
     return { ok: true };
+  }
+
+  @Get('profile/activity')
+  async profileActivity(@Req() request: Request) {
+    const user = await requireUser(request);
+    const { rows: [summary] } = await db.query(
+      `SELECT
+        COALESCE((SELECT content_type FROM profile_activity_preferences WHERE user_id=$1),'posts') AS selected,
+        (SELECT count(*)::int FROM posts WHERE author_id=$1 AND created_at >= now()-interval '360 days') AS posts,
+        (SELECT count(*)::int FROM comments WHERE author_id=$1 AND created_at >= now()-interval '360 days') AS comments,
+        (SELECT count(DISTINCT p.id)::int FROM posts p LEFT JOIN feed_attachments a ON a.post_id=p.id
+          WHERE p.author_id=$1 AND p.created_at >= now()-interval '360 days'
+          AND (p.video_url IS NOT NULL OR a.content_type LIKE 'video/%')) AS videos,
+        (SELECT count(DISTINCT p.id)::int FROM posts p LEFT JOIN feed_attachments a ON a.post_id=p.id
+          WHERE p.author_id=$1 AND p.created_at >= now()-interval '360 days'
+          AND (p.image IS NOT NULL OR a.content_type LIKE 'image/%')) AS images,
+        (SELECT count(*)::int FROM publication_articles WHERE author_id=$1 AND published_at IS NOT NULL
+          AND published_at >= now()-interval '360 days' AND newsletter_id IS NULL) AS articles,
+        (SELECT count(*)::int FROM newsletters WHERE owner_id=$1 AND created_at >= now()-interval '360 days') AS newsletters,
+        (SELECT count(*)::int FROM professional_events WHERE host_id=$1 AND starts_at >= now()-interval '360 days') AS events,
+        (SELECT count(DISTINCT p.id)::int FROM posts p JOIN feed_attachments a ON a.post_id=p.id
+          WHERE p.author_id=$1 AND p.created_at >= now()-interval '360 days'
+          AND a.content_type='application/pdf') AS documents`, [user.id]
+    );
+    const selected = profileActivityType.catch('posts').parse(summary.selected);
+    const queries: Record<z.infer<typeof profileActivityType>, string> = {
+      posts: `SELECT p.id::text, 'post' AS type, COALESCE(NULLIF(p.body,''),'Published an update') AS title,
+        CASE WHEN p.image IS NOT NULL OR p.video_url IS NOT NULL OR EXISTS(SELECT 1 FROM feed_attachments a WHERE a.post_id=p.id)
+          THEN 'Includes media' ELSE '' END AS description, p.created_at AS "createdAt",
+        concat((SELECT count(*) FROM reactions r WHERE r.post_id=p.id),' reactions · ',
+          (SELECT count(*) FROM comments c WHERE c.post_id=p.id),' comments') AS meta
+        FROM posts p WHERE p.author_id=$1 AND p.created_at >= now()-interval '360 days' ORDER BY p.created_at DESC LIMIT 12`,
+      comments: `SELECT c.id::text, 'comment' AS type, c.body AS title,
+        concat('Commented on: ',left(COALESCE(NULLIF(p.body,''),'Media post'),110)) AS description,
+        c.created_at AS "createdAt", 'Comment' AS meta FROM comments c JOIN posts p ON p.id=c.post_id
+        WHERE c.author_id=$1 AND c.created_at >= now()-interval '360 days' ORDER BY c.created_at DESC LIMIT 12`,
+      videos: `SELECT DISTINCT ON (p.id) p.id::text, 'video' AS type, COALESCE(NULLIF(p.body,''),'Shared a video') AS title,
+        'Video post' AS description,p.created_at AS "createdAt",'Video' AS meta FROM posts p LEFT JOIN feed_attachments a ON a.post_id=p.id
+        WHERE p.author_id=$1 AND p.created_at >= now()-interval '360 days' AND (p.video_url IS NOT NULL OR a.content_type LIKE 'video/%')
+        ORDER BY p.id,p.created_at DESC LIMIT 12`,
+      images: `SELECT DISTINCT ON (p.id) p.id::text, 'image' AS type, COALESCE(NULLIF(p.body,''),'Shared an image') AS title,
+        'Image post' AS description,p.created_at AS "createdAt",'Image' AS meta FROM posts p LEFT JOIN feed_attachments a ON a.post_id=p.id
+        WHERE p.author_id=$1 AND p.created_at >= now()-interval '360 days' AND (p.image IS NOT NULL OR a.content_type LIKE 'image/%')
+        ORDER BY p.id,p.created_at DESC LIMIT 12`,
+      articles: `SELECT id::text,'article' AS type,title,excerpt AS description,published_at AS "createdAt",'Article' AS meta
+        FROM publication_articles WHERE author_id=$1 AND newsletter_id IS NULL AND published_at IS NOT NULL
+        AND published_at >= now()-interval '360 days' ORDER BY published_at DESC LIMIT 12`,
+      newsletters: `SELECT id::text,'newsletter' AS type,title,description,created_at AS "createdAt",
+        concat(edition_count,' editions') AS meta FROM newsletters WHERE owner_id=$1
+        AND created_at >= now()-interval '360 days' ORDER BY created_at DESC LIMIT 12`,
+      events: `SELECT id::text,'event' AS type,title,description,starts_at AS "createdAt",
+        concat(category,' · ',format) AS meta FROM professional_events WHERE host_id=$1
+        AND starts_at >= now()-interval '360 days' ORDER BY starts_at DESC LIMIT 12`,
+      documents: `SELECT DISTINCT ON (p.id) p.id::text,'document' AS type,
+        COALESCE(NULLIF(p.body,''),a.filename) AS title,a.filename AS description,p.created_at AS "createdAt",'Document' AS meta
+        FROM posts p JOIN feed_attachments a ON a.post_id=p.id WHERE p.author_id=$1
+        AND p.created_at >= now()-interval '360 days' AND a.content_type='application/pdf'
+        ORDER BY p.id,p.created_at DESC LIMIT 12`
+    };
+    const items = await db.query(queries[selected], [user.id]);
+    const labels = { posts: 'Posts', comments: 'Comments', videos: 'Videos', images: 'Images', articles: 'Articles',
+      newsletters: 'Newsletters', events: 'Events', documents: 'Documents' } as const;
+    return {
+      selected,
+      options: Object.entries(labels).map(([id,label]) => ({ id, label, count: Number(summary[id] ?? 0) })),
+      items: items.rows
+    };
+  }
+
+  @Patch('profile/activity')
+  async updateProfileActivity(@Req() request: Request, @Body() body: unknown) {
+    const user = await requireUser(request);
+    const { type } = read(z.object({ type: profileActivityType }), body);
+    await db.query(`INSERT INTO profile_activity_preferences(user_id,content_type,updated_at) VALUES($1,$2,now())
+      ON CONFLICT(user_id) DO UPDATE SET content_type=EXCLUDED.content_type,updated_at=now()`, [user.id,type]);
+    return { ok: true, selected: type };
   }
 
   @Patch('profile/visibility')

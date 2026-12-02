@@ -8,6 +8,7 @@ import {
   recommendProfile, saveProfileEntry, setRecommendationVisibility, updateProfileExtras, updateProfileMedia
 } from './profile-details.js';
 import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
+import { db } from './database.js';
 
 const memberId = z.string().trim().min(1).max(128);
 const mediaKind = z.enum(profileMediaKinds);
@@ -22,6 +23,28 @@ export class ProfileDetailsController {
   @Patch('profile/details')
   async extras(@Req() request: Request, @Body() body: unknown) {
     return updateProfileExtras((await requireUser(request)).id, read(profileExtras, body));
+  }
+
+  @Patch('profile/skills')
+  async skills(@Req() request: Request, @Body() body: unknown) {
+    const user = await requireUser(request);
+    const { skills } = read(z.object({
+      skills: z.array(z.string().trim().min(1).max(50)).max(20).transform((items) =>
+        [...new Map(items.map((skill) => [skill.toLowerCase(), skill])).values()])
+    }), body);
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`INSERT INTO profiles(user_id,skills) VALUES($1,$2)
+        ON CONFLICT(user_id) DO UPDATE SET skills=EXCLUDED.skills`, [user.id,skills]);
+      await client.query(`DELETE FROM profile_endorsements WHERE subject_id=$1 AND NOT EXISTS(
+        SELECT 1 FROM unnest($2::text[]) item WHERE lower(item)=profile_endorsements.skill)`, [user.id,skills]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally { client.release(); }
+    return { ok: true, skills };
   }
 
   @Post('profile/entries')
