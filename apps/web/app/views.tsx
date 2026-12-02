@@ -11,7 +11,6 @@ import {
   Avatar, Dialog, Empty, FeedPost, HomeAside, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
 } from './components';
 import { useApiMutation, useApiResource } from './api-resource';
-import { SponsoredPlacement } from './ad-placement';
 import { numberText, type PersonalAnalytics } from './analytics-data';
 import { ago, day, type Action, type Dashboard, type Person, type Post, type View } from './data';
 import { PublicProfileSettings } from './public-profile-settings';
@@ -55,6 +54,7 @@ type ProfileActivity = {
 
 export function Home({ dashboard, action, show, go, showPerson }: Props) {
   const [sort, updateSort] = useState('latest');
+  const [feedScope,setFeedScope] = useState<'for-you' | 'following' | 'network' | 'companies'>('for-you');
   const [scheduled, setScheduled] = useState(false);
   const router = useRouter();
   const params = useSearchParams();
@@ -68,13 +68,16 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
   const { snapshot: single, refresh: refreshPost } = useApiResource<Post>(route.post ? `posts/${route.post}` : null);
   const { snapshot: search, refresh: refreshSearch } = useApiResource<{ posts: Post[]; next: number | null }>(
     !route.post && route.q ? `feed/search?q=${encodeURIComponent(route.q)}&offset=${route.offset}` : null);
-  const recent = dashboard.posts.filter((post) => !post.groupId && !post.eventId && (!post.company || post.followsCompany)).slice(0, 60);
+  const recent = dashboard.posts.filter((post) => (!post.groupId || post.showGroupInFeed) && !post.eventId && (!post.company || post.followsCompany)).slice(0, 60);
   const connected = new Set(dashboard.people.filter((person) => person.connection === 'connected').map((person) => person.id));
   const skills = dashboard.me.skills.map((skill) => skill.toLowerCase());
-  const rank = (post: Post) => Number(connected.has(post.author.id) || post.followsCompany) * 4 + Number(skills.some((skill) =>
+  const rank = (post: Post) => Number(connected.has(post.author.id) || post.followsCompany) * 4 + Number(post.prioritizeGroupContent) * 5 + Number(skills.some((skill) =>
     post.body.toLowerCase().includes(skill))) * 3 + Math.min(5, post.likes + post.commentCount);
-  const posts = sort === 'popular' ? [...recent].sort((a, b) => b.likes - a.likes) :
-    sort === 'recommended' ? [...recent].sort((a, b) => rank(b) - rank(a)) : recent;
+  const scopedPosts = feedScope === 'following' ? recent.filter((post) => post.followingAuthor || post.followsCompany) :
+    feedScope === 'network' ? recent.filter((post) => connected.has(post.author.id)) :
+    feedScope === 'companies' ? recent.filter((post) => Boolean(post.company)) : recent;
+  const posts = sort === 'popular' ? [...scopedPosts].sort((a, b) => b.likes - a.likes) :
+    sort === 'recommended' ? [...scopedPosts].sort((a, b) => rank(b) - rank(a)) : scopedPosts;
   const selected = route.post ? single : route.q ? search : undefined;
   const shown = route.post ? single && 'data' in single ? [single.data] : [] : route.q ? search && 'data' in search ? search.data.posts : [] : posts;
   const filtered = Boolean(route.post || route.q);
@@ -85,7 +88,6 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
     return ok;
   };
   return <>
-    <div className="page-intro home-intro"><div><h1>Home feed</h1><p>Welcome back, {dashboard.me.name.split(' ')[0]}.</p></div></div>
     <div className="home-grid">
       <div className="feed-column">
         <section className="card inline-post-composer" aria-label="Create a post">
@@ -103,24 +105,17 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
           </div>
         </section>
         <button type="button" className="mobile-create-fab" aria-label="Create a post" onClick={() => show({ kind: 'create' })}><Plus size={24} /></button>
-        <section className="feature">
-          <div className="feature-content">
-            <div className="feature-label"><BadgeCheck size={17} /> Project verification</div>
-            <h2>Show what you’ve built.</h2>
-            <p>Share your work and ask someone you worked with to confirm your contribution.</p>
-            <button className="button feature-button" onClick={() => show({ kind: 'project' })}><Plus size={17} /> Add a project</button>
-          </div>
-        </section>
-        <div className="feed-tools"><form key={route.q} className="feed-search" onSubmit={(event) => {
-          event.preventDefault();
-          const q = String(new FormData(event.currentTarget).get('q') ?? '').trim();
-          router.push(q ? `/feed?q=${encodeURIComponent(q)}` : '/feed');
-        }}><input name="q" type="search" aria-label="Search posts" placeholder="Search posts or hashtags" maxLength={120} defaultValue={route.q} />
-          <button className="button secondary"><Search size={17} /> Search</button></form>
-          <button className="button secondary" onClick={() => setScheduled(true)}><Clock3 size={17} /> Scheduled posts</button></div>
-        <div className="section-heading feed-heading"><h2>{route.post ? 'Post' : route.q ? 'Search results' : 'Community feed'}</h2>
-          {filtered ? <Link className="text-link" href="/feed">Back to feed</Link> : <SortSelect sort={sort} update={updateSort} />}</div>
-        {!filtered && <SponsoredPlacement key={dashboard.me.id} member={dashboard.me} />}
+        {!filtered && <div className="card home-feed-tabs" role="group" aria-label="Choose feed">
+          <div>{([
+            ['for-you','For you'],['following','Following'],['network','My network'],['companies','Companies']
+          ] as const).map(([value,label]) => <button type="button" key={value} aria-pressed={feedScope === value}
+            onClick={() => setFeedScope(value)}>{label}</button>)}</div>
+          <div className="home-feed-tab-tools"><SortSelect sort={sort} update={updateSort} />
+            <button className="home-scheduled-button" type="button" title="Scheduled posts" aria-label="Scheduled posts"
+              onClick={() => setScheduled(true)}><Clock3 size={17} /></button></div>
+        </div>}
+        {filtered && <div className="section-heading feed-heading"><h2>{route.post ? 'Post' : 'Search results'}</h2>
+          <Link className="text-link" href="/feed">Back to feed</Link></div>}
         {filtered && !selected ? <p className="muted" role="status">Loading posts…</p> :
           selected && 'error' in selected ? <Empty title="Post unavailable">{selected.error}</Empty> :
           shown.length ? <div className="post-stack">{shown.map((post) =>

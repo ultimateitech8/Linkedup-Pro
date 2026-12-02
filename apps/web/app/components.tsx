@@ -758,8 +758,6 @@ export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
     return () => observer.disconnect();
   }, []);
 
-  const suggestions = dashboard.people.filter((item) => item.connection !== 'connected').slice(0, 2);
-  const jobs = dashboard.jobs.filter((job) => !job.closed && !job.canManage).slice(0, 2);
   const verified = dashboard.projects.filter((project) => project.verifiedAt).length;
   return <aside ref={aside} className="home-aside" aria-label="Profile and recommendations" onFocusCapture={(event) => {
     const column = event.currentTarget;
@@ -777,20 +775,6 @@ export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
         <button className="button secondary full" onClick={() => go('profile')}>View profile</button>
       </div>
     </section>
-    {jobs.length > 0 && <section className="card side-card">
-      <div className="side-heading"><span className="side-heading-icon"><BriefcaseBusiness size={17} /></span><h2>Recent jobs</h2></div>
-      {jobs.map((job) => <button className="side-row" key={job.id} onClick={() => showJob(job)}><Company job={job} />
-        <span className="side-row-copy"><strong>{job.title}</strong><small>{job.company} <span>·</span> {job.workMode}</small></span><ChevronRight size={16} className="row-chevron" /></button>)}
-      <button className="side-link" onClick={() => go('jobs')}>Explore jobs</button>
-    </section>}
-    {suggestions.length > 0 && <section className="card side-card">
-      <div className="side-heading"><span className="side-heading-icon green-icon"><UsersRound size={17} /></span><h2>People to connect with</h2></div>
-      {suggestions.map((person) => <div className="side-row person-row" key={person.id}><ProfilePreview person={person} action={action} className="side-profile-preview">
-        <button onClick={() => showPerson(person.id)}><Avatar person={person} size={38} />
-          <span className="side-row-copy"><strong>{person.name}</strong><small>{person.headline}</small></span></button>
-      </ProfilePreview>
-        <PersonAction person={person} action={action} /></div>)}
-    </section>}
     <HomeDiscovery />
   </aside>;
 }

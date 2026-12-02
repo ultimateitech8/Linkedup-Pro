@@ -73,6 +73,8 @@ const postDetails = `
           FROM generate_series(0,cardinality(poll.options)-1) i) END) END AS poll,
     COALESCE(post.group_topic,post.event_topic) AS topic,post.created_at AS "createdAt",
     g.name AS "groupName",e.title AS "eventTitle",post.comment_audience AS "commentAudience",
+    CASE WHEN post.group_id IS NULL THEN false ELSE COALESCE(group_preference.show_in_feed,true) AND NOT COALESCE(group_preference.muted,false) END AS "showGroupInFeed",
+    CASE WHEN post.group_id IS NULL THEN false ELSE COALESCE(group_preference.prioritize_content,false) END AS "prioritizeGroupContent",
     (${canParticipate}) AS "canParticipate",(${canComment}) AS "canComment",
     CASE WHEN company.id IS NOT NULL THEN json_build_object('id',company.id,'name',company.name,
       'hasLogo',company.logo IS NOT NULL,'updatedAt',company.updated_at) END AS company,
@@ -103,6 +105,7 @@ const postDetails = `
     ) selected), '[]') AS comments
   FROM posts post JOIN "user" u ON post.author_id=u.id LEFT JOIN profiles p ON p.user_id=u.id
   LEFT JOIN professional_groups g ON g.id=post.group_id
+  LEFT JOIN group_member_preferences group_preference ON group_preference.group_id=post.group_id AND group_preference.user_id=$1
   LEFT JOIN professional_events e ON e.id=post.event_id
   LEFT JOIN professional_companies company ON company.id=post.company_id
   LEFT JOIN post_polls poll ON poll.post_id=post.id
@@ -115,7 +118,13 @@ export function listDashboardPosts(viewer: string) {
       AND NOT EXISTS (SELECT 1 FROM post_dismissals dismissal WHERE dismissal.post_id=post.id AND dismissal.user_id=$1)
       AND (
       post.id IN (SELECT recent.id FROM posts recent
-        WHERE recent.hidden_at IS NULL AND recent.company_hidden_at IS NULL AND recent.group_id IS NULL AND recent.event_id IS NULL
+        WHERE recent.hidden_at IS NULL AND recent.company_hidden_at IS NULL AND recent.event_id IS NULL
+          AND (recent.group_id IS NULL OR EXISTS (
+            SELECT 1 FROM group_members gm LEFT JOIN group_member_preferences preference
+              ON preference.group_id=gm.group_id AND preference.user_id=gm.user_id
+            WHERE gm.group_id=recent.group_id AND gm.user_id=$1 AND gm.membership='active'
+              AND COALESCE(preference.show_in_feed,true) AND NOT COALESCE(preference.muted,false)
+          ))
           AND ${canReadAudience('recent')}
           AND (recent.company_id IS NULL OR EXISTS(SELECT 1 FROM company_followers f WHERE f.company_id=recent.company_id AND f.user_id=$1))
         ORDER BY recent.created_at DESC LIMIT 60)
@@ -131,9 +140,13 @@ export function listDashboardPosts(viewer: string) {
     ORDER BY post.created_at DESC LIMIT 200`, [viewer]);
 }
 
-export function listGroupPosts(viewer: string, group: number) {
-  return db.query(`${postDetails} WHERE post.group_id=$2 AND ${visiblePosts} AND ${canReadPost}
-    ORDER BY post.created_at DESC LIMIT 60`, [viewer, group]);
+export async function listGroupPosts(viewer: string, group: number) {
+  const sort = (await db.query<{ default_sort:string }>(`SELECT COALESCE(p.default_sort,'latest') AS default_sort
+    FROM group_members m LEFT JOIN group_member_preferences p ON p.group_id=m.group_id AND p.user_id=m.user_id
+    WHERE m.group_id=$2 AND m.user_id=$1`,[viewer,group])).rows[0]?.default_sort ?? 'latest';
+  const order = sort === 'popular' ? 'likes DESC,post.created_at DESC' : sort === 'recommended'
+    ? 'likes DESC,"commentCount" DESC,post.created_at DESC' : 'post.created_at DESC';
+  return db.query(`${postDetails} WHERE post.group_id=$2 AND ${visiblePosts} AND ${canReadPost} ORDER BY ${order} LIMIT 60`, [viewer, group]);
 }
 
 export function listEventPosts(viewer: string, event: number) {

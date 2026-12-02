@@ -99,16 +99,21 @@ async function recipients(client: PoolClient, id: number) {
 
 export async function directThread(member: string, peer: string, application?: number, connectionOnly = false) {
   if (member === peer) throw new BadRequestException('Choose another member.');
-  const { rows: [access] } = await db.query<{ connected: boolean; existing: number | null; hiring: boolean }>(`
+  const { rows: [access] } = await db.query<{ connected: boolean; existing: number | null; hiring: boolean; groupBlocked:boolean }>(`
     SELECT ${acceptedConnection('$1','$2')} AS connected,
     (SELECT id FROM inbox_threads WHERE direct_first=LEAST($1::text,$2::text) AND direct_second=GREATEST($1::text,$2::text)) AS existing,
     EXISTS(SELECT 1 FROM applications a JOIN jobs j ON j.id=a.job_id
-      WHERE a.id=$3 AND a.user_id=$2 AND ${managesJob('$1')}) AS hiring
+      WHERE a.id=$3 AND a.user_id=$2 AND ${managesJob('$1')}) AS hiring,
+    EXISTS(SELECT 1 FROM group_members mine JOIN group_members theirs ON theirs.group_id=mine.group_id AND theirs.user_id=$2
+      LEFT JOIN group_member_preferences preference ON preference.group_id=theirs.group_id AND preference.user_id=theirs.user_id
+      WHERE mine.user_id=$1 AND mine.membership='active' AND theirs.membership='active'
+        AND NOT COALESCE(preference.allow_member_messages,true)) AS "groupBlocked"
     FROM "user" WHERE id=$2`, [member, peer, application ?? null]);
   if (!access) throw new NotFoundException('This member is unavailable.');
   if (connectionOnly && !access.connected) throw new ForbiddenException('Connect with this member before sending a message.');
   if (application && !access.hiring) throw new NotFoundException('This application is unavailable.');
   if (access.existing) return { id: access.existing };
+  if (!access.connected && !access.hiring && access.groupBlocked) throw new ForbiddenException('This member does not accept messages from group members.');
   const kind = access.connected ? 'connection' : access.hiring ? 'hiring' : 'inmail';
   if (kind === 'inmail' && !(await memberAccess(member)).inMailLimit) planRequired('An eligible Premium plan is required to send InMail.');
   return inTransaction(async (client) => {

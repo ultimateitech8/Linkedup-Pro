@@ -300,16 +300,64 @@ export async function migrate() {
         name text NOT NULL,
         description text NOT NULL,
         industry text NOT NULL,
+        location text NOT NULL DEFAULT '',
         visibility text NOT NULL CHECK (visibility IN ('public','private')),
+        profile_image bytea,
+        profile_image_type text,
+        background_image bytea,
+        background_image_type text,
         created_at timestamptz NOT NULL DEFAULT now()
       );
+      ALTER TABLE professional_groups ADD COLUMN IF NOT EXISTS location text NOT NULL DEFAULT '';
+      ALTER TABLE professional_groups ADD COLUMN IF NOT EXISTS profile_image bytea;
+      ALTER TABLE professional_groups ADD COLUMN IF NOT EXISTS profile_image_type text;
+      ALTER TABLE professional_groups ADD COLUMN IF NOT EXISTS background_image bytea;
+      ALTER TABLE professional_groups ADD COLUMN IF NOT EXISTS background_image_type text;
       CREATE TABLE IF NOT EXISTS group_members (
         group_id integer NOT NULL REFERENCES professional_groups(id) ON DELETE CASCADE,
         user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
         membership text NOT NULL CHECK (membership IN ('active','pending','invited')),
         role text NOT NULL DEFAULT 'member' CHECK (role IN ('member','admin')),
+        notify_posts boolean NOT NULL DEFAULT true,
         created_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY (group_id, user_id)
+      );
+      ALTER TABLE group_members ADD COLUMN IF NOT EXISTS notify_posts boolean NOT NULL DEFAULT true;
+      ALTER TABLE professional_groups ADD COLUMN IF NOT EXISTS rules text NOT NULL DEFAULT 'Be respectful, keep discussions relevant, and do not share confidential or harmful content.';
+      CREATE TABLE IF NOT EXISTS group_member_preferences (
+        group_id integer NOT NULL,
+        user_id text NOT NULL,
+        allow_member_messages boolean NOT NULL DEFAULT true,
+        allow_member_connections boolean NOT NULL DEFAULT true,
+        allow_event_invites boolean NOT NULL DEFAULT true,
+        allow_mentions boolean NOT NULL DEFAULT true,
+        show_membership_profile boolean NOT NULL DEFAULT true,
+        show_membership_search boolean NOT NULL DEFAULT true,
+        show_in_directory boolean NOT NULL DEFAULT true,
+        show_activity_profile boolean NOT NULL DEFAULT true,
+        notify_new_posts boolean NOT NULL DEFAULT true,
+        notify_comments boolean NOT NULL DEFAULT true,
+        notify_announcements boolean NOT NULL DEFAULT true,
+        notify_mentions boolean NOT NULL DEFAULT true,
+        notify_events boolean NOT NULL DEFAULT true,
+        notify_activity boolean NOT NULL DEFAULT false,
+        notification_frequency text NOT NULL DEFAULT 'all' CHECK (notification_frequency IN ('all','important','daily','weekly','none')),
+        show_in_feed boolean NOT NULL DEFAULT true,
+        prioritize_content boolean NOT NULL DEFAULT false,
+        muted boolean NOT NULL DEFAULT false,
+        default_sort text NOT NULL DEFAULT 'latest' CHECK (default_sort IN ('latest','popular','recommended')),
+        last_digest_at timestamptz,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (group_id,user_id),
+        FOREIGN KEY (group_id,user_id) REFERENCES group_members(group_id,user_id) ON DELETE CASCADE
+      );
+      ALTER TABLE group_member_preferences ADD COLUMN IF NOT EXISTS last_digest_at timestamptz;
+      CREATE TABLE IF NOT EXISTS group_reports (
+        group_id integer NOT NULL REFERENCES professional_groups(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        reason text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (group_id,user_id)
       );
       CREATE INDEX IF NOT EXISTS group_members_by_user ON group_members(user_id, group_id);
       ALTER TABLE posts ADD COLUMN IF NOT EXISTS group_id integer REFERENCES professional_groups(id) ON DELETE CASCADE;

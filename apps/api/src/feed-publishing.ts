@@ -82,11 +82,25 @@ async function publishPost(client: PoolClient, member: string, input: PublishedI
   const mentions = await client.query<{ user_id: string }>(`INSERT INTO notifications(user_id,message,category,post_id)
     SELECT items.id,author.name || ' mentioned you in a post.','Mentions',post.id
     FROM posts post JOIN "user" author ON author.id=post.author_id CROSS JOIN LATERAL unnest(post.mentioned_members) items(id)
-    WHERE post.id=$1 AND (post.audience='members' OR EXISTS(SELECT 1 FROM connections c WHERE c.accepted
+    WHERE post.id=$1 AND (post.group_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM group_member_preferences preference WHERE preference.group_id=post.group_id AND preference.user_id=items.id
+        AND (NOT preference.allow_mentions OR NOT preference.notify_mentions OR preference.muted OR preference.notification_frequency='none')
+    )) AND (post.audience='members' OR EXISTS(SELECT 1 FROM connections c WHERE c.accepted
       AND least(c.sender,c.recipient)=least(items.id,post.author_id) AND greatest(c.sender,c.recipient)=greatest(items.id,post.author_id)))
     RETURNING user_id`, [post.id]);
   const collaborationRecipients = await inviteCollaborators(client,post.id,member,input.collaborators ?? []);
-  return { id: post.id, notified: [...new Set([...mentions.rows.map((row) => row.user_id),...collaborationRecipients])] };
+  const groupRecipients = input.groupId ? (await client.query<{ user_id:string }>(`
+    INSERT INTO notifications(user_id,message,category,post_id)
+    SELECT gm.user_id,author.name || ' posted in ' || groups.name || '.','Groups',post.id
+    FROM posts post JOIN "user" author ON author.id=post.author_id
+      JOIN professional_groups groups ON groups.id=post.group_id
+      JOIN group_members gm ON gm.group_id=groups.id
+    LEFT JOIN group_member_preferences preference ON preference.group_id=gm.group_id AND preference.user_id=gm.user_id
+    WHERE post.id=$1 AND gm.membership='active' AND gm.notify_posts AND gm.user_id<>$2
+      AND COALESCE(preference.notify_new_posts,true) AND NOT COALESCE(preference.muted,false)
+      AND COALESCE(preference.notification_frequency,'all')='all'
+    RETURNING user_id`,[post.id,member])).rows.map((row) => row.user_id) : [];
+  return { id: post.id, notified: [...new Set([...mentions.rows.map((row) => row.user_id),...collaborationRecipients,...groupRecipients])] };
 }
 
 async function canPostToGroup(client: PoolClient, member: string, groupId: number) {

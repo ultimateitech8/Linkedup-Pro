@@ -205,6 +205,11 @@ export async function inviteToEvent(member: { id: string; name: string }, id: nu
     const result = await client.query(
       `INSERT INTO event_attendees(event_id,user_id,status)
        SELECT $1,$3,'invited' FROM connections WHERE accepted AND ((sender=$2 AND recipient=$3) OR (sender=$3 AND recipient=$2))
+       AND NOT EXISTS (SELECT 1 FROM group_members mine JOIN group_members theirs
+         ON theirs.group_id=mine.group_id AND theirs.user_id=$3
+         LEFT JOIN group_member_preferences preference ON preference.group_id=theirs.group_id AND preference.user_id=theirs.user_id
+         WHERE mine.user_id=$2 AND mine.membership='active' AND theirs.membership='active'
+           AND NOT COALESCE(preference.allow_event_invites,true))
        ON CONFLICT DO NOTHING`, [id, member.id, target]
     );
     if (!result.rowCount) throw new BadRequestException('Choose a connection with no invitation or registration for this event.');

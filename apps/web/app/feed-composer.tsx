@@ -201,15 +201,16 @@ function MediaEditor({ file, busy, close, rotate, crop }: {
   </section>;
 }
 
-export function FeedComposer({ dashboard, draft, jobId, initial, action, close, error }: {
+export function FeedComposer({ dashboard, draft, jobId, initial, group, action, close, error }: {
   dashboard: Dashboard; draft?: string; jobId?: number; initial?: 'media' | 'poll' | 'collaborate';
+  group?: { id: number; name: string };
   action: Action; close: () => void; error?: string;
 }) {
   const router = useRouter();
   const [type, setType] = useState<ContentType>(jobId ? 'job' : initial === 'poll' ? 'poll' : initial === 'media' ? 'photos' : 'text');
   const [bodyText, setBodyText] = useState(draft ?? '');
-  const [destination, setDestination] = useState('members');
-  const [selectedGroup, setSelectedGroup] = useState('');
+  const [destination, setDestination] = useState(group ? 'group' : 'members');
+  const [selectedGroup, setSelectedGroup] = useState(group ? String(group.id) : '');
   const [collaboratorsOpen, setCollaboratorsOpen] = useState(initial === 'collaborate');
   const [collaboratorTab, setCollaboratorTab] = useState<'people' | 'companies'>('people');
   const [collaboratorQuery, setCollaboratorQuery] = useState('');
@@ -260,7 +261,7 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
   const hasContent = Boolean(bodyText.trim() || link.trim() || uploads.length || (type !== 'text' && !wantsFiles));
   const hasDestination = destination !== 'group' || Boolean(selectedGroup);
   const { snapshot: companies } = useApiResource<{ id: number; name: string }[]>(mentionsOpen ? 'companies' : null);
-  const { snapshot: groupSnapshot } = useApiResource<ComposerGroup[]>('groups');
+  const { snapshot: groupSnapshot } = useApiResource<ComposerGroup[]>(group ? null : 'groups');
   const groups = groupSnapshot && 'data' in groupSnapshot ? groupSnapshot.data.filter((group) => group.membership === 'active') : [];
   const collaboratorPath = collaboratorsOpen
     ? `feed/collaborators?type=${collaboratorTab}&q=${encodeURIComponent(collaboratorQuery.trim())}` : null;
@@ -422,13 +423,14 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
           <div className="compose-identity">
             <strong>{dashboard.me.name}</strong>
             <div className="compose-identity-controls">
-              <label className="compose-audience">
-                <UsersRound size={14} />
-                <select name="destination" aria-label="Post destination" value={destination} onChange={(event) => setDestination(event.target.value)}>
-                  <option value="members">All members</option><option value="connections">Connections only</option>
-                  <option value="group">Group only</option>
-                </select>
-              </label>
+              {group ? <span className="compose-locked-group" title={`Posting in ${group.name}`}><UsersRound size={14} />{group.name}</span> :
+                <label className="compose-audience">
+                  <UsersRound size={14} />
+                  <select name="destination" aria-label="Post destination" value={destination} onChange={(event) => setDestination(event.target.value)}>
+                    <option value="members">All members</option><option value="connections">Connections only</option>
+                    <option value="group">Group only</option>
+                  </select>
+                </label>}
               <label className="compose-comment-access">
                 <MessageCircle size={14} />
                 <select name="commentAudience" aria-label="Who can comment" defaultValue="members">
@@ -485,7 +487,7 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
             <small className="collaborator-limit">Invite up to 5 collaborators. They’ll appear after accepting.</small>
           </div>}
         </section>
-        {destination === 'group' && <ComposerOption title="Post to a group" remove={() => { setDestination('members'); setSelectedGroup(''); }}>
+        {destination === 'group' && !group && <ComposerOption title="Post to a group" remove={() => { setDestination('members'); setSelectedGroup(''); }}>
           {groups.length ? <label>Group<select autoFocus value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)} required>
             <option value="">Choose a group</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select></label> : <div className="compose-group-empty">

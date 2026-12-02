@@ -5,6 +5,7 @@ import { toNodeHandler } from 'better-auth/node';
 import type { NextFunction, Request, Response } from 'express';
 import { PlatformController } from './platform.js';
 import { GroupsController } from './groups-controller.js';
+import { startGroupDigests } from './groups.js';
 import { EventsController } from './events-controller.js';
 import { PublicationsController } from './publications-controller.js';
 import { CompaniesController } from './companies-controller.js';
@@ -62,6 +63,7 @@ async function main() {
   startEventReminders();
   startSalesAlerts();
   startScheduledPosts();
+  startGroupDigests();
 }
 main().catch((error: unknown) => {
   console.error(error);

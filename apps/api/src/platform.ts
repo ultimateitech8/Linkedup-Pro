@@ -310,8 +310,17 @@ export class PlatformController {
         throw new BadRequestException('Comments support JPG, PNG, WebP, and GIF media only.');
       }
       if (!fields.body && !media) throw new BadRequestException('Write a comment or add media.');
-      await db.query(`INSERT INTO comments(post_id,author_id,body,media,media_type,media_filename)
-        VALUES ($1,$2,$3,$4,$5,$6)`, [post,user.id,fields.body,media?.content ?? null,media?.mime ?? null,media?.filename ?? null]);
+      const notice = await db.query<{ user_id:string }>(`WITH created AS (
+        INSERT INTO comments(post_id,author_id,body,media,media_type,media_filename)
+        VALUES ($1,$2,$3,$4,$5,$6) RETURNING post_id
+      ) INSERT INTO notifications(user_id,message,category,post_id)
+        SELECT target.author_id,$7 || ' commented on your group post.','Groups',target.id
+        FROM created JOIN posts target ON target.id=created.post_id
+        LEFT JOIN group_member_preferences preference ON preference.group_id=target.group_id AND preference.user_id=target.author_id
+        WHERE target.group_id IS NOT NULL AND target.author_id<>$2 AND COALESCE(preference.notify_comments,true)
+          AND NOT COALESCE(preference.muted,false) AND COALESCE(preference.notification_frequency,'all') IN ('all','important')
+        RETURNING user_id`, [post,user.id,fields.body,media?.content ?? null,media?.mime ?? null,media?.filename ?? null,user.name]);
+      notice.rows.forEach((recipient) => notifyMember(recipient.user_id));
     } else if (action === 'like') {
       const fields = read(z.object({ active: z.boolean(), reaction: reaction.default('like') }), body);
       await db.query(fields.active
@@ -370,7 +379,12 @@ export class PlatformController {
     if (action === 'request') {
       const result = await db.query(`WITH changed AS (
         INSERT INTO connections(sender,recipient,invitation_note)
-        SELECT $1,u.id,$4 FROM "user" u WHERE u.id=$2 AND ${eligibleMember('u')}
+        SELECT $1,u.id,$4 FROM "user" u WHERE u.id=$2 AND ${eligibleMember('u')} AND NOT EXISTS (
+          SELECT 1 FROM group_members mine JOIN group_members theirs ON theirs.group_id=mine.group_id AND theirs.user_id=u.id
+          LEFT JOIN group_member_preferences preference ON preference.group_id=theirs.group_id AND preference.user_id=theirs.user_id
+          WHERE mine.user_id=$1 AND mine.membership='active' AND theirs.membership='active'
+            AND NOT COALESCE(preference.allow_member_connections,true)
+        )
         ON CONFLICT (LEAST(sender,recipient),GREATEST(sender,recipient)) DO UPDATE
           SET sender=EXCLUDED.sender,recipient=EXCLUDED.recipient,requested_at=now(),invitation_note=EXCLUDED.invitation_note,ignored_at=NULL
           WHERE NOT connections.accepted AND connections.ignored_at IS NOT NULL AND connections.recipient=EXCLUDED.sender

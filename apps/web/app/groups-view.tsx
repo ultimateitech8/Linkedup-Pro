@@ -1,23 +1,30 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Globe2, LockKeyhole, MessageCircle, Plus, Search, ShieldCheck, UsersRound } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { CalendarDays, Camera, ChartNoAxesColumn, Ellipsis, Globe2, ImagePlus, Link2, LockKeyhole, LogOut, MapPin, Plus, Search, Settings2, ShieldCheck, UsersRound } from 'lucide-react';
 import { Avatar, Dialog, Empty, FeedPost } from './components';
+import { FeedComposer } from './feed-composer';
+import { GroupSettings } from './group-settings';
 import { api, day, type Action, type Dashboard, type Person, type Post } from './data';
 import { FilterTabs } from './views';
 
 type Membership = 'none' | 'active' | 'pending' | 'invited';
 type Role = 'owner' | 'admin' | 'member';
 type Group = {
-  id: number; name: string; description: string; industry: string; visibility: 'public' | 'private';
-  membership: Membership; role: Role | null; memberCount: number;
+  id: number; name: string; description: string; industry: string; location: string; visibility: 'public' | 'private';
+  hasProfileImage: boolean; hasBackgroundImage: boolean;
+  membership: Membership; role: Role | null; memberCount: number; notifyPosts: boolean;
 };
 type Member = Pick<Person, 'id' | 'name' | 'image' | 'headline'>;
 type GroupDetail = {
   group: Group; posts: Post[]; members: (Member & { role: Role })[];
   requests: (Member & { requestedAt: string })[]; invitees: Member[];
   hidden: { id: number; topic: string; body: string; author: string }[];
+};
+type GroupSidebarEvent = {
+  id: number; title: string; category: string; startsAt: string; ended: boolean; cancelled: boolean;
+  registration: 'none' | 'invited' | 'registered' | 'declined'; isHost: boolean;
 };
 type MemberAction = 'invite' | 'approve' | 'decline' | 'promote' | 'demote' | 'transfer' | 'remove';
 
@@ -36,16 +43,27 @@ function Visibility({ group }: { group: Group }) {
 
 function GroupMark({ group }: { group: Group }) {
   const Icon = group.visibility === 'private' ? LockKeyhole : UsersRound;
-  return <span className={`group-mark ${group.visibility}`} aria-hidden="true"><Icon size={24} /></span>;
+  return <span className={`group-mark ${group.visibility}${group.hasProfileImage ? ' has-image' : ''}`}
+    style={group.hasProfileImage ? { backgroundImage: `url(/api/groups/${group.id}/media/profile)` } : undefined} aria-hidden="true">
+    {!group.hasProfileImage && <Icon size={24} />}
+  </span>;
+}
+
+function GroupCover({ group }: { group: Group }) {
+  return <div className={`group-card-cover ${group.visibility}${group.hasBackgroundImage ? ' has-image' : ''}`}
+    style={group.hasBackgroundImage ? { backgroundImage: `url(/api/groups/${group.id}/media/background)` } : undefined}>
+    <GroupMark group={group} /><Visibility group={group} />
+  </div>;
 }
 
 function GroupCard({ group, open }: { group: Group; open: (group: number) => void }) {
   return <article className="card group-card">
-    <div className={`group-card-cover ${group.visibility}`}><GroupMark group={group} /><Visibility group={group} /></div>
+    <GroupCover group={group} />
     <div className="group-card-body">
       <h2><button className="group-title-link" onClick={() => open(group.id)}>{group.name}</button></h2>
       <p>{group.description}</p>
       <div className="group-card-meta"><span className="status violet">{group.industry}</span>
+        {group.location && <span className="group-location"><MapPin size={14} />{group.location}</span>}
         <span className="group-member-count"><UsersRound size={15} /> {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}</span>
       </div>
       <div className="group-card-footer">
@@ -54,6 +72,71 @@ function GroupCard({ group, open }: { group: Group; open: (group: number) => voi
       </div>
     </div>
   </article>;
+}
+
+function GroupDetailSidebar({ dashboard, groups, currentGroupId, openGroup, openEvent, openProfile }: {
+  dashboard: Dashboard; groups: Group[]; currentGroupId: number; openGroup: (id: number) => void;
+  openEvent: (id: number) => void; openProfile: () => void;
+}) {
+  const [events,setEvents] = useState<GroupSidebarEvent[] | null>(null);
+  const [eventsError,setEventsError] = useState(false);
+  const loadEvents = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const result = await api<GroupSidebarEvent[]>('events',{ signal });
+      if (signal?.aborted) return;
+      setEvents(result.filter((event) => !event.cancelled && !event.ended)
+        .sort((left,right) => new Date(left.startsAt).getTime() - new Date(right.startsAt).getTime()).slice(0,3));
+      setEventsError(false);
+    } catch {
+      if (!signal?.aborted) { setEvents([]); setEventsError(true); }
+    }
+  },[]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadEvents(controller.signal);
+    return () => controller.abort();
+  },[loadEvents]);
+
+  const joined = groups.filter((item) => item.membership === 'active')
+    .sort((left,right) => Number(left.id === currentGroupId) - Number(right.id === currentGroupId)).slice(0,3);
+  return <aside className="group-detail-aside" aria-label="Profile, recent groups and events">
+    <section className="card group-aside-profile">
+      <div className="group-aside-profile-cover" />
+      <div className="group-aside-profile-body">
+        <button type="button" className="group-aside-avatar" onClick={openProfile} aria-label="View your profile">
+          <Avatar person={dashboard.me} size={58} />
+        </button>
+        <button type="button" className="group-aside-profile-name" onClick={openProfile}>{dashboard.me.name}</button>
+        <p>{dashboard.me.headline || 'LinkedUp member'}</p>
+        <div className="group-aside-profile-stats"><span><strong>{dashboard.me.connections}</strong> Connections</span>
+          <span><strong>{dashboard.me.followers}</strong> Followers</span></div>
+        <button type="button" className="button secondary full compact" onClick={openProfile}>View profile</button>
+      </div>
+    </section>
+    <section className="card group-aside-card">
+      <div className="group-aside-heading"><span><UsersRound size={18} /></span><h2>Recent groups</h2></div>
+      {joined.length ? <div className="group-aside-list">{joined.map((item) => <button type="button" key={item.id}
+        className={item.id === currentGroupId ? 'current' : ''} onClick={() => openGroup(item.id)}>
+        <GroupMark group={item} /><span><strong>{item.name}</strong><small>{item.industry} · {item.memberCount} {item.memberCount === 1 ? 'member' : 'members'}</small></span>
+      </button>)}</div> : <p className="group-aside-empty">Your joined groups will appear here.</p>}
+      <button type="button" className="text-link group-aside-more" onClick={() => openGroup(0)}>View all groups</button>
+    </section>
+    <section className="card group-aside-card">
+      <div className="group-aside-heading orange"><span><CalendarDays size={18} /></span><h2>Recent events</h2></div>
+      {events === null && <p className="group-aside-empty" role="status">Loading events…</p>}
+      {eventsError && <div className="group-aside-empty"><span>Events are unavailable.</span>
+        <button type="button" className="text-link" onClick={() => void loadEvents()}>Try again</button></div>}
+      {!eventsError && events?.length === 0 && <p className="group-aside-empty">No upcoming events right now.</p>}
+      {!eventsError && events && events.length > 0 && <div className="group-aside-event-list">{events.map((event) => {
+        const starts = new Date(event.startsAt);
+        return <button type="button" key={event.id} onClick={() => openEvent(event.id)}>
+          <span className="group-aside-event-date"><small>{new Intl.DateTimeFormat(undefined,{ month:'short' }).format(starts)}</small><strong>{starts.getDate()}</strong></span>
+          <span><strong>{event.title}</strong><small>{event.category} · {new Intl.DateTimeFormat(undefined,{ hour:'numeric',minute:'2-digit' }).format(starts)}</small></span>
+        </button>;
+      })}</div>}
+      <button type="button" className="text-link group-aside-more" onClick={() => openEvent(0)}>Explore events</button>
+    </section>
+  </aside>;
 }
 
 export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
@@ -65,6 +148,7 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
   const params = useSearchParams();
   const [detail, setDetail] = useState<GroupDetail | null>(null);
   const directory = params.get('tab') === 'joined' ? 'My groups' : params.get('tab') === 'invitations' ? 'Invitations' : 'Discover';
+  const settingsPage = params.get('settings') === 'personal';
   const [tab, setTab] = useState('Discussions');
   const [query, setQuery] = useState('');
   const [invitee, setInvitee] = useState('');
@@ -72,6 +156,12 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
   const [dialogError, setDialogError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [postComposer, setPostComposer] = useState<false | 'text' | 'media' | 'poll'>(false);
+  const [profilePreview, setProfilePreview] = useState('');
+  const [backgroundPreview, setBackgroundPreview] = useState('');
+  const [groupMenuOpen,setGroupMenuOpen] = useState(false);
+  const [copied,setCopied] = useState(false);
+  const groupMenu = useRef<HTMLDivElement>(null);
   const groupNotice = dashboard.notifications.find((notice) => notice.category === 'Groups')?.id;
 
   const load = useCallback(async (group: number | null, signal?: AbortSignal) => {
@@ -92,7 +182,16 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
     setTab('Discussions');
     setInvitee('');
     setDialog(null);
+    setPostComposer(false);
   }, [selected]);
+  useEffect(() => {
+    if (!groupMenuOpen) return;
+    const close = (event: PointerEvent) => {
+      if (!groupMenu.current?.contains(event.target as Node)) setGroupMenuOpen(false);
+    };
+    document.addEventListener('pointerdown',close);
+    return () => document.removeEventListener('pointerdown',close);
+  },[groupMenuOpen]);
   useEffect(() => {
     const controller = new AbortController();
     void load(selected, controller.signal);
@@ -105,7 +204,15 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
 
   function show(kind: typeof dialog) {
     setDialogError('');
+    if (!kind) { setProfilePreview(''); setBackgroundPreview(''); }
     setDialog(kind);
+  }
+
+  function preview(file: File | undefined, update: (value: string) => void) {
+    if (!file) { update(''); return; }
+    const reader = new FileReader();
+    reader.onload = () => update(typeof reader.result === 'string' ? reader.result : '');
+    reader.readAsDataURL(file);
   }
 
   const refreshAfter: Action = async (path, data, success, method) => {
@@ -126,11 +233,12 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
     setBusy(true);
     setDialogError('');
     try {
-      const fields = Object.fromEntries(new FormData(event.currentTarget));
+      const form = new FormData(event.currentTarget);
       const created = await api<{ id: number }>(dialog === 'create' ? 'groups' : `groups/${selected}/posts`, {
-        method: 'POST', body: JSON.stringify(fields)
+        method: 'POST', body: dialog === 'create' ? form : JSON.stringify(Object.fromEntries(form))
       });
       setDialog(null);
+      setProfilePreview(''); setBackgroundPreview('');
       if (dialog === 'create') open(created.id);
       else await load(selected);
     } catch (failure) {
@@ -149,13 +257,26 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
   const listed = groups?.filter((item) => {
     if (directory === 'My groups' && !['active', 'pending'].includes(item.membership)) return false;
     if (directory === 'Invitations' && item.membership !== 'invited') return false;
-    return !lookup || `${item.name} ${item.industry} ${item.description}`.toLowerCase().includes(lookup);
+    return !lookup || `${item.name} ${item.industry} ${item.location} ${item.description}`.toLowerCase().includes(lookup);
   });
 
   function manageMember(person: Member, decision: MemberAction) {
     if (!group) return;
     if (decision === 'transfer' && !window.confirm(`Transfer ownership of ${group.name} to ${person.name}?`)) return;
     void run(`groups/${group.id}/members/${person.id}`, { action: decision }, results[decision]);
+  }
+
+  async function copyGroupLink(groupId: number) {
+    const link = `${window.location.origin}/groups/${groupId}`;
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      const field = document.createElement('textarea');
+      field.value = link; field.style.position = 'fixed'; field.style.opacity = '0';
+      document.body.appendChild(field); field.select(); document.execCommand('copy'); field.remove();
+    }
+    setCopied(true);
+    window.setTimeout(() => { setCopied(false); setGroupMenuOpen(false); },700);
   }
 
   let content;
@@ -179,12 +300,26 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
     content = <>
       <button className="text-link group-back" onClick={() => open(null)}>Back to groups</button>
       <section className="card group-detail-heading">
-        <div className={`group-card-cover ${group.visibility}`}><GroupMark group={group} /><Visibility group={group} /></div>
+        <GroupCover group={group} />
         <div className="group-detail-body">
           <div className="group-detail-title">
             <div><h1>{group.name}</h1><p>{group.description}</p></div>
             <div className="group-membership-actions">
-              {isOwner ? <span className="status violet"><ShieldCheck size={15} /> Group owner</span> :
+              {isOwner && <span className="status violet"><ShieldCheck size={15} /> Group owner</span>}
+              {isMember ? <div className="group-overflow-menu" ref={groupMenu}>
+                <button type="button" className="icon-btn group-overflow-trigger" aria-label="Group actions" aria-expanded={groupMenuOpen}
+                  onClick={() => setGroupMenuOpen(!groupMenuOpen)}><Ellipsis size={22} /></button>
+                {groupMenuOpen && <div className="menu-panel" role="menu">
+                  <button type="button" role="menuitem" onClick={() => void copyGroupLink(group.id)}><Link2 size={18} />{copied ? 'Link copied' : 'Copy group link'}</button>
+                  <button type="button" role="menuitem" onClick={() => { setGroupMenuOpen(false); router.push(`/groups/${group.id}?settings=personal`); }}>
+                    <Settings2 size={18} />Group settings</button>
+                  <button type="button" role="menuitem" className="group-leave-action" disabled={isOwner || busy}
+                    title={isOwner ? 'Transfer ownership before leaving this group.' : undefined} onClick={() => {
+                      if (!window.confirm(`Leave ${group.name}?`)) return;
+                      setGroupMenuOpen(false); void membership('leave','Left group');
+                    }}><LogOut size={18} />Leave group</button>
+                </div>}
+              </div> :
                 <button className={`button ${membershipAction === 'join' ? 'primary' : 'secondary'}`} disabled={busy}
                   onClick={() => void membership(membershipAction, membershipAction === 'join' ? joinMessage :
                     group.membership === 'pending' ? 'Request cancelled' : 'Left group')}>
@@ -195,6 +330,7 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
             </div>
           </div>
           <div className="group-card-meta"><span className="status violet">{group.industry}</span>
+            {group.location && <span className="group-location"><MapPin size={15} />{group.location}</span>}
             <span className="group-member-count"><UsersRound size={16} />{group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}</span>
             {['pending', 'invited'].includes(group.membership) && <span className="status">{membershipLabels[group.membership]}</span>}
           </div>
@@ -206,9 +342,17 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
           if (next !== activeTab) void load(group.id);
         }} />}
         {activeTab === 'Discussions' && <>
-          <div className="section-heading group-section-heading"><h2>Discussions</h2>
-            {isMember && <button className="button primary compact" onClick={() => show('discussion')}><MessageCircle size={17} /> Start a discussion</button>}
-          </div>
+          <div className="section-heading group-section-heading"><h2>Discussions</h2></div>
+          {isMember && <section className="card group-post-composer" aria-label={`Create a post in ${group.name}`}>
+            <div className="group-post-composer-start"><Avatar person={dashboard.me} size={43} />
+              <button type="button" onClick={() => setPostComposer('text')}>Share something with {group.name}...</button>
+            </div>
+            <div className="group-post-composer-actions">
+              <button type="button" onClick={() => setPostComposer('media')}><ImagePlus size={18} />Media</button>
+              <button type="button" onClick={() => setPostComposer('poll')}><ChartNoAxesColumn size={18} />Poll</button>
+              <button type="button" className="group-create-post" onClick={() => setPostComposer('text')}><Plus size={18} />Create post</button>
+            </div>
+          </section>}
           {detail.posts.length ? <div className="post-stack">{detail.posts.map((post) => <FeedPost key={post.id}
             post={post} dashboard={dashboard} action={refreshAfter} showPerson={showPerson} showReport={showReport}
             hideDiscussion={manages ? (id) => { if (!busy) void run(`groups/${group.id}/posts/${id}`, { action: 'hide' }, 'Discussion hidden'); } : undefined} />)}</div> :
@@ -275,15 +419,49 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
     </>;
   }
 
-  return <>{content}{dialog && <Dialog title={dialog === 'create' ? 'Create a group' : 'Start a discussion'} close={() => show(null)} error={dialogError}>
-    <form className="field-form" onSubmit={save}>
+  if (settingsPage && selected) return <GroupSettings groupId={selected} back={() => router.push(`/groups/${selected}`)} />;
+
+  const pageContent = selected && group && detail ? <div className="group-detail-layout">
+    <main className="group-detail-main">{content}</main>
+    <GroupDetailSidebar dashboard={dashboard} groups={groups ?? []} currentGroupId={group.id} openGroup={(groupId) => open(groupId || null)}
+      openEvent={(eventId) => router.push(eventId ? `/events/${eventId}` : '/events')} openProfile={() => router.push('/profile')} />
+  </div> : content;
+
+  return <>{pageContent}{postComposer && group && <FeedComposer dashboard={dashboard} group={{ id: group.id, name: group.name }}
+    initial={postComposer === 'media' ? 'media' : postComposer === 'poll' ? 'poll' : undefined} action={refreshAfter}
+    close={() => setPostComposer(false)} />}{dialog && <Dialog title={dialog === 'create' ? 'Create a group' : 'Start a discussion'} close={() => show(null)} error={dialogError}
+    className={dialog === 'create' ? 'group-create-dialog' : ''}>
+    <form className={`field-form${dialog === 'create' ? ' group-create-form' : ''}`} onSubmit={save}>
       {dialog === 'create' ? <>
-        <label>Group name<input autoFocus name="name" required maxLength={80} /></label>
-        <label>Industry<input name="industry" placeholder="e.g. Design" required maxLength={60} /></label>
-        <label>Description<textarea name="description" rows={3} required maxLength={700} /></label>
-        <label>Visibility<select name="visibility" aria-describedby="group-privacy">
-          <option value="public">Public</option><option value="private">Private</option></select></label>
-        <p className="field-hint" id="group-privacy">Members can discover both types. Private discussions and member directories are available only after joining.</p>
+        <div className="group-create-content">
+          <div className="group-branding-editor">
+            <div className={`group-background-preview${backgroundPreview ? ' selected' : ''}`}
+              style={backgroundPreview ? { backgroundImage: `url(${backgroundPreview})` } : undefined}>
+              <label className="group-image-control" title="Add group background image"><ImagePlus size={18} /><span>{backgroundPreview ? 'Change cover' : 'Add cover'}</span>
+                <input type="file" name="backgroundImage" accept="image/jpeg,image/png,image/webp"
+                  onChange={(event) => preview(event.target.files?.[0],setBackgroundPreview)} /></label>
+            </div>
+            <div className={`group-profile-preview${profilePreview ? ' selected' : ''}`}
+              style={profilePreview ? { backgroundImage: `url(${profilePreview})` } : undefined}>
+              {!profilePreview && <UsersRound size={25} />}
+              <label title="Add group profile image"><Camera size={17} /><span className="sr-only">Group profile image</span>
+                <input type="file" name="profileImage" accept="image/jpeg,image/png,image/webp"
+                  onChange={(event) => preview(event.target.files?.[0],setProfilePreview)} /></label>
+            </div>
+          </div>
+          <p className="field-hint group-image-hint">JPG, PNG or WebP <span>Profile 2 MB · Cover 5 MB</span></p>
+          <div className="group-create-fields">
+            <label className="group-name-field">Group name<input autoFocus name="name" required maxLength={80} placeholder="Name your group" /></label>
+            <label>Industry<input name="industry" placeholder="e.g. Design" required maxLength={60} /></label>
+            <label>Location <small>Optional</small><input name="location" placeholder="e.g. Delhi or Remote" maxLength={120} /></label>
+            <label className="group-description-field">Description<textarea name="description" rows={3} required maxLength={700}
+              placeholder="Tell members what this group is about" /></label>
+            <label className="group-visibility-field">Visibility<select name="visibility" aria-describedby="group-privacy">
+              <option value="public">Public — anyone can view discussions</option>
+              <option value="private">Private — members only</option></select></label>
+            <p className="field-hint group-privacy-hint" id="group-privacy">People can discover both group types. Private content is visible after joining.</p>
+          </div>
+        </div>
       </> : <>
         <label>Topic<input autoFocus name="topic" required maxLength={140} /></label>
         <label>Post<textarea name="body" rows={5} required maxLength={3000} /></label>

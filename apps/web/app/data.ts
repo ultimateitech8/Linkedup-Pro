@@ -26,6 +26,7 @@ export type Post = {
   collaborators?: PostCollaborator[];
   collaborationInvites?: { id: number; kind: 'person' | 'company'; targetId: string; name: string; status: 'pending' | 'accepted' }[];
   groupId?: number | null; groupName?: string | null; topic?: string | null; canParticipate?: boolean;
+  showGroupInFeed?: boolean; prioritizeGroupContent?: boolean;
   commentAudience?: 'members' | 'connections' | 'none'; canComment?: boolean;
   eventId?: number | null; eventTitle?: string | null;
   company?: CompanyBrand | null; followsCompany?: boolean; canManageCompany?: boolean; followingAuthor?: boolean;
