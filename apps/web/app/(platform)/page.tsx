@@ -1,8 +1,8 @@
 import { redirect } from 'next/navigation';
-import DashboardPage from './dashboard-page';
-import { PublicHome } from './public-directory';
-import { publicAccess } from './public-api';
-import { onboardingHref, publicQuery, safeReturn, single, type SearchParams } from './public-data';
+import { LegacyWorkspaceRedirect } from '../legacy-workspace-redirect';
+import { PublicHome } from '../public-directory';
+import { publicAccess } from '../public-api';
+import { publicQuery, safeReturn, single, type SearchParams } from '../public-data';
 
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const query = await searchParams;
@@ -11,6 +11,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
       next: query.next === undefined ? '' : safeReturn(single(query.next)), error: query.error === undefined ? '' : single(query.error) || 'invalid' }));
   }
   const access = await publicAccess();
-  if (access.memberId && access.onboardingStatus === 'pending' && query.view !== 'welcome') redirect(onboardingHref());
-  return access.memberId && query.view !== 'welcome' ? <DashboardPage /> : <PublicHome access={access} />;
+  return <>
+    <LegacyWorkspaceRedirect member={Boolean(access.memberId)} onboarding={access.onboardingStatus === 'pending'} />
+    {!access.memberId && <PublicHome access={access} />}
+  </>;
 }

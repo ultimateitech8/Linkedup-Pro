@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { Bookmark, Building2, Clock3, MapPin, Search, UsersRound } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
@@ -48,8 +49,8 @@ function SaveProspect({ saved, kind, path, changed }: SearchActions & { saved: b
   const { save, busy, error } = useApiMutation();
   const [done, setDone] = useState(false);
   return <div className="sales-save">
-    {saved || done ? <a className="button secondary compact" href={kind === 'lead' ? '#sales?tab=pipeline' : '#sales?tab=pipeline&view=accounts'}>
-      <Bookmark size={16} fill="currentColor" /> Saved {kind}</a> : <button className="button secondary compact" disabled={busy}
+    {saved || done ? <Link className="button secondary compact" href={kind === 'lead' ? '/sales?tab=pipeline' : '/sales?tab=pipeline&view=accounts'}>
+      <Bookmark size={16} fill="currentColor" /> Saved {kind}</Link> : <button className="button secondary compact" disabled={busy}
       onClick={async () => {
         if (await save(path, { active: true }, 'PUT')) {
           setDone(true);
@@ -68,7 +69,7 @@ function LeadCard({ lead, showPerson, changed }: SearchActions & { lead: SalesLe
     </div></div>
     <div className="sales-meta">
       {lead.location && <span><MapPin size={15} /> {lead.location}</span>}
-      {lead.companyId && <a className="text-link" href={companyHref(lead.companyId)}><Building2 size={15} /> {lead.companyName}</a>}
+      {lead.companyId && <Link className="text-link" href={companyHref(lead.companyId)}><Building2 size={15} /> {lead.companyName}</Link>}
       {lead.relationship === 'connected' ? <span className="status green"><UsersRound size={14} /> Connected</span> :
         lead.mutualCount > 0 ? <span><UsersRound size={15} /> {lead.mutualCount} mutual {lead.mutualCount === 1 ? 'connection' : 'connections'}</span> :
           <span>Outside your network</span>}
@@ -85,7 +86,7 @@ function LeadCard({ lead, showPerson, changed }: SearchActions & { lead: SalesLe
 
 export function AccountIdentity({ account }: { account: SalesAccount | SavedSalesAccount }) {
   return <div className="sales-person"><BrandAvatar brand={account} size={46} /><div>
-    <h2><a className="sales-title" href={companyHref(account.id)}>{account.name}</a></h2>
+    <h2><Link className="sales-title" href={companyHref(account.id)}>{account.name}</Link></h2>
     <p>{account.industry} · {account.size} employees</p>
   </div></div>;
 }
@@ -105,7 +106,7 @@ function AccountCard({ account, changed }: SearchActions & { account: SalesAccou
     <p className="sales-account-description">{account.description}</p>
     <AccountSignals account={account} />
     <div className="sales-result-footer">
-      <a className="text-link" href={companyHref(account.id)}>Company page</a>
+      <Link className="text-link" href={companyHref(account.id)}>Company page</Link>
       <SaveProspect path={accountPath(account.id)} saved={account.saved} kind="account" changed={changed} />
     </div>
   </article>;

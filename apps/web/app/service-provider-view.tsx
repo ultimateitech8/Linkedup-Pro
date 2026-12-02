@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { Globe2, MapPin, MessageCircle } from 'lucide-react';
 import { Avatar, Empty } from './components';
@@ -26,7 +27,7 @@ export function ProviderPage({ id, listing }: { id: number; listing?: number }) 
   const selected = provider?.offerings.find((offering) => offering.id === listing);
   const canRequest = provider?.accepting && !provider.mine && provider.offerings.length > 0;
   return <div className="services">
-    <a className="text-link" href={listing ? serviceProviderHref(id) : '#services'}>{listing ? 'Back to service page' : 'Back to Services'}</a>
+    <Link className="text-link" href={listing ? serviceProviderHref(id) : '/services'}>{listing ? 'Back to service page' : 'Back to Services'}</Link>
     {!snapshot && <p className="muted" role="status">Loading service page…</p>}
     {snapshot && 'error' in snapshot && <ServiceLoadError message={snapshot.error} refresh={refresh} />}
     {provider && <>
@@ -41,7 +42,7 @@ export function ProviderPage({ id, listing }: { id: number; listing?: number }) 
         </div>
         {!selected && <p className="service-copy">{provider.about}</p>}
         <div className="service-actions">
-          {provider.mine ? <a className="button secondary" href="#services?tab=manage">Manage service page</a> :
+          {provider.mine ? <Link className="button secondary" href="/services?tab=manage">Manage service page</Link> :
             canRequest ? <button className="button secondary" onClick={() => setRequest({ kind: 'inquiry', offering: selected })}><MessageCircle size={17} /> Send inquiry</button> :
               !provider.accepting && <span className="status service-status">New requests paused</span>}
         </div>

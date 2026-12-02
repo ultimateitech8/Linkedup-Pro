@@ -1,11 +1,13 @@
 'use client';
 
+import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
 import { Bookmark, Copy } from 'lucide-react';
-import { useApiResource } from './api-resource';
+import { useApiMutation, useApiResource } from './api-resource';
 import { Dialog } from './components';
 import { api, type Dashboard } from './data';
 import { applicationData, JobApplicationFields } from './job-application-fields';
+import { ReportAction } from './platform-report';
 
 export function CopyPublicLink({ path }: { path: string }) {
   const [status, setStatus] = useState('');
@@ -23,12 +25,12 @@ export function CopyPublicLink({ path }: { path: string }) {
   </span>;
 }
 
-export function PublicJobActions({ id, saved: initiallySaved, applied: initiallyApplied, canManage, intent, applyUrl, questions }: {
-  id: number; saved: boolean; applied: boolean; canManage: boolean; intent?: 'apply' | 'save'; applyUrl: string | null; questions: string[];
+export function PublicJobActions({ id, saved: initiallySaved, applied: initiallyApplied, canManage, closed, intent, applyUrl, questions }: {
+  id: number; saved: boolean; applied: boolean; canManage: boolean; closed: boolean; intent?: 'apply' | 'save'; applyUrl: string | null; questions: string[];
 }) {
   const [saved, setSaved] = useState(initiallySaved);
   const [applied, setApplied] = useState(initiallyApplied);
-  const [applying, setApplying] = useState(intent === 'apply' && !canManage && !initiallyApplied && !applyUrl);
+  const [applying, setApplying] = useState(intent === 'apply' && !canManage && !closed && !initiallyApplied && !applyUrl);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const applyButton = useRef<HTMLButtonElement>(null);
@@ -53,19 +55,35 @@ export function PublicJobActions({ id, saved: initiallySaved, applied: initially
 
   return <>
     <div className="guest-actions">
-      {applied ? <a className="button primary" href="/#jobs?tab=applications">View application</a> :
-        !canManage && (applyUrl ? <a className="button primary" href={applyUrl} target="_blank" rel="noreferrer">Apply on employer website</a> :
-          <button className="button primary" ref={applyButton} onClick={() => setApplying(true)}>Apply now</button>)}
-      <button className="button secondary" disabled={saving} onClick={() => void save()} aria-pressed={saved}>
+      {applied ? <Link className="button primary" href="/jobs?tab=applications">View application</Link> :
+        !canManage && !closed && (applyUrl ? <a className="button primary" href={applyUrl} target="_blank" rel="noreferrer">Apply on employer website</a> :
+          <button className="button primary" ref={applyButton} onClick={() => setApplying(true)}>Apply on Linkedup Pro</button>)}
+      <button type="button" className="button secondary" disabled={saving || (closed && !saved)} onClick={() => void save()} aria-pressed={saved}>
         <Bookmark aria-hidden="true" size={16} fill={saved ? 'currentColor' : 'none'} />{saved ? 'Saved' : 'Save job'}
       </button>
-      <CopyPublicLink path={`/jobs/${id}`} />
+      {!closed && <CopyPublicLink path={`/jobs/${id}`} />}
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
-    {intent === 'save' && !saved && <p className="guest-action-note">Select Save job to add this role to your saved jobs.</p>}
+    {intent === 'save' && !saved && !closed && <p className="guest-action-note">Select Save job to add this role to your saved jobs.</p>}
     {!initiallyApplied && applied && <p role="status" className="form-status">Application submitted.</p>}
     {applying && <PublicJobApplication id={id} questions={questions} close={closeApplication} submitted={() => { setApplied(true); setApplying(false); }} />}
   </>;
+}
+
+export function MemberJobOptions({ id, companyId, canManage }: { id: number; companyId: number | null; canManage: boolean }) {
+  const mutation = useApiMutation();
+  const [alert, setAlert] = useState(false);
+  return <div className="job-listing-actions">
+    <Link className="text-link" href={`/jobs?share=${id}`}>Share to feed</Link>
+    {canManage ? <Link className="text-link" href={`/jobs?tab=manage&edit=${id}`}>Edit listing</Link> : <>
+      {companyId && (alert ? <span className="form-status" role="status">Company job alert created.</span> :
+        <button type="button" className="text-link" disabled={mutation.busy} onClick={async () => {
+          if (await mutation.save('job-alerts', { companyId })) setAlert(true);
+        }}>Alert me about company jobs</button>)}
+      <ReportAction label="Report listing" path={`reports/job/${id}`} />
+    </>}
+    {mutation.error && <p className="form-error" role="alert">{mutation.error}</p>}
+  </div>;
 }
 
 function PublicJobApplication({ id, questions, close, submitted }: { id: number; questions: string[]; close: () => void; submitted: () => void }) {
@@ -100,30 +118,4 @@ function PublicJobApplication({ id, questions, close, submitted }: { id: number;
       </div>
     </form>
   </Dialog>;
-}
-
-export function PublicCompanyFollow({ id, initialFollowing, resume }: { id: number; initialFollowing: boolean; resume: boolean }) {
-  const [following, setFollowing] = useState(initialFollowing);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function toggle() {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await api(`companies/${id}/follow`, { method: 'POST', body: JSON.stringify({ active: !following }) });
-      setFollowing(!following);
-    } catch (failure) {
-      setError((failure as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <div className="guest-follow">
-    <button className="button primary" aria-pressed={following} disabled={busy} onClick={() => void toggle()}>
-      {following ? 'Following' : 'Follow company'}
-    </button>
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {resume && !following && !error && <p className="guest-action-note">Select Follow company to get its updates in your feed.</p>}
-  </div>;
 }

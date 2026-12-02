@@ -6,7 +6,7 @@ import { managesJob } from './company-access.js';
 import { companyImage } from './companies.js';
 import { verifiedCompany } from './company-verification.js';
 import { db, demoMode, emailEnabled, inviteOnly, loginProviders } from './database.js';
-import { openJob } from './jobs-query.js';
+import { openJob, similarJobs } from './jobs-query.js';
 import { jobEmploymentTypes, jobWorkModes } from './job-skills.js';
 import { profileArticles, profileEntries, profileImage, profileMediaKinds, profileRecommendations, profileSkills } from './profile-details.js';
 
@@ -67,6 +67,7 @@ export class PublicController {
     const member = await currentUser(request);
     const result = await db.query(`
       SELECT ${publicJobFields}, j.description,j.salary,j.required_skills AS "requiredSkills",j.response_date::text AS "responseDate",
+        ${verifiedCompany} AS "companyVerified",
         j.apply_url AS "applyUrl",j.screening_questions AS "screeningQuestions",j.experience_level AS "experienceLevel",
         COALESCE(${managesJob('$2')},false) AS "canManage",
         EXISTS(SELECT 1 FROM saved_jobs s WHERE s.job_id=j.id AND s.user_id=$2) AS saved,
@@ -74,7 +75,7 @@ export class PublicController {
       ${publicJobs} WHERE j.id=$1 AND ${openPublicJobs}
     `, [jobId, member?.id ?? null]);
     if (!result.rows[0]) throw new NotFoundException('This public listing is unavailable.');
-    return result.rows[0];
+    return { ...result.rows[0], similarJobs: await similarJobs(jobId,true) };
   }
 
   @Get('companies')

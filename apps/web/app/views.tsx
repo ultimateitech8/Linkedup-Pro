@@ -1,34 +1,46 @@
 'use client';
 
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BadgeCheck, BriefcaseBusiness, ChartNoAxesColumn, Check, ChevronRight, Clock3, Copy, Globe2, ImagePlus, Mail, MapPin,
-  Pencil, PenLine, Plus, Search, Sparkles, Star, UserRoundPlus, UsersRound
+  Pencil, PenLine, Plus, Search, Sparkles, Star, UsersRound
 } from 'lucide-react';
 import {
-  Avatar, Dialog, Empty, FeedPost, HomeAside, JobListItem, PersonAction, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
+  Avatar, Dialog, Empty, FeedPost, HomeAside, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
 } from './components';
 import { useApiMutation, useApiResource } from './api-resource';
 import { SponsoredPlacement } from './ad-placement';
 import { numberText, type PersonalAnalytics } from './analytics-data';
-import { ago, type Action, type Dashboard, type Person, type Post, type View } from './data';
+import { ago, day, type Action, type Dashboard, type Person, type Post, type View } from './data';
 import { PublicProfileSettings } from './public-profile-settings';
 import { ProfileRecords } from './profile-records';
 import { profilePicture } from './profile-records-data';
 import { ScheduledFeed } from './scheduled-feed';
 import { HiringWorkspace, ScreeningAnswers } from './hiring-workspace';
 import { JobAlerts, JobFinder } from './job-finder';
+import { JobResults } from './job-results';
 import { AccountSecurity } from './account-security';
 import { ConnectedApps } from './connected-apps';
 import { AccountDataSettings } from './account-data-settings';
-import { onboardingHref } from './public-data';
+import { jobPageHref, onboardingHref } from './public-data';
+
+export type NetworkPersonActions = {
+  following: boolean;
+  follow: (active: boolean) => Promise<boolean>;
+  requestConnection?: Action;
+  requestIntro?: () => void;
+  suggestionReasons: string[];
+};
 
 export type Modal =
   | { kind: 'create'; draft?: string; jobId?: number; initial?: 'media' | 'poll' | 'collaborate' }
   | { kind: 'profile' | 'project' | 'demo' }
   | { kind: 'newJob'; company?: { id: number; name: string } }
-  | { kind: 'job' | 'apply' | 'report' | 'editJob'; id: number }
-  | { kind: 'person'; id: string };
+  | { kind: 'job'; id: number }
+  | { kind: 'report' | 'editJob'; id: number }
+  | { kind: 'person'; id: string; network?: NetworkPersonActions };
 type Props = {
   dashboard: Dashboard; action: Action; show: (modal: Modal) => void; go: (view: View) => void;
   showPerson: (id: string) => void;
@@ -44,24 +56,15 @@ type ProfileActivity = {
 export function Home({ dashboard, action, show, go, showPerson }: Props) {
   const [sort, updateSort] = useState('latest');
   const [scheduled, setScheduled] = useState(false);
-  const [route, setRoute] = useState({ post: 0, q: '', offset: 0 });
-  useEffect(() => {
-    const read = () => {
-      const [view, query] = window.location.hash.slice(1).split('?');
-      if (view && view !== 'home') return;
-      const params = new URLSearchParams(query);
-      const id = Number(params.get('post'));
-      const offset = Number(params.get('offset'));
-      setRoute({
-        post: Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : 0,
-        q: (params.get('q') ?? '').trim().slice(0, 120),
-        offset: Number.isInteger(offset) && offset >= 0 && offset <= 100_000 ? offset : 0
-      });
-    };
-    read();
-    window.addEventListener('hashchange', read);
-    return () => window.removeEventListener('hashchange', read);
-  }, []);
+  const router = useRouter();
+  const params = useSearchParams();
+  const id = Number(params.get('post'));
+  const offset = Number(params.get('offset'));
+  const route = {
+    post: Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : 0,
+    q: (params.get('q') ?? '').trim().slice(0, 120),
+    offset: Number.isInteger(offset) && offset >= 0 && offset <= 100_000 ? offset : 0
+  };
   const { snapshot: single, refresh: refreshPost } = useApiResource<Post>(route.post ? `posts/${route.post}` : null);
   const { snapshot: search, refresh: refreshSearch } = useApiResource<{ posts: Post[]; next: number | null }>(
     !route.post && route.q ? `feed/search?q=${encodeURIComponent(route.q)}&offset=${route.offset}` : null);
@@ -94,10 +97,7 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
           </div>
           <div className="inline-composer-actions" aria-label="Quick post actions">
             <button type="button" onClick={() => show({ kind: 'create', initial: 'media' })}><ImagePlus size={19} /><span>Media</span></button>
-            <button type="button" onClick={() => {
-              window.location.hash = 'publications?write=article';
-              window.scrollTo({ top: 0 });
-            }}><PenLine size={19} /><span>Article</span></button>
+            <button type="button" onClick={() => router.push('/publications?write=article')}><PenLine size={19} /><span>Article</span></button>
             <button type="button" onClick={() => show({ kind: 'create', initial: 'poll' })}><ChartNoAxesColumn size={19} /><span>Poll</span></button>
             <button type="button" onClick={() => show({ kind: 'create', initial: 'collaborate' })}><UsersRound size={19} /><span>Collaborate</span></button>
           </div>
@@ -114,12 +114,12 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
         <div className="feed-tools"><form key={route.q} className="feed-search" onSubmit={(event) => {
           event.preventDefault();
           const q = String(new FormData(event.currentTarget).get('q') ?? '').trim();
-          window.location.hash = q ? `home?q=${encodeURIComponent(q)}` : '';
+          router.push(q ? `/feed?q=${encodeURIComponent(q)}` : '/feed');
         }}><input name="q" type="search" aria-label="Search posts" placeholder="Search posts or hashtags" maxLength={120} defaultValue={route.q} />
           <button className="button secondary"><Search size={17} /> Search</button></form>
           <button className="button secondary" onClick={() => setScheduled(true)}><Clock3 size={17} /> Scheduled posts</button></div>
         <div className="section-heading feed-heading"><h2>{route.post ? 'Post' : route.q ? 'Search results' : 'Community feed'}</h2>
-          {filtered ? <a className="text-link" href="#home">Back to feed</a> : <SortSelect sort={sort} update={updateSort} />}</div>
+          {filtered ? <Link className="text-link" href="/feed">Back to feed</Link> : <SortSelect sort={sort} update={updateSort} />}</div>
         {!filtered && <SponsoredPlacement key={dashboard.me.id} member={dashboard.me} />}
         {filtered && !selected ? <p className="muted" role="status">Loading posts…</p> :
           selected && 'error' in selected ? <Empty title="Post unavailable">{selected.error}</Empty> :
@@ -129,8 +129,8 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
             route.q ? <Empty title="No matching posts">Try a different search.</Empty> :
             <Empty title="Your feed is ready"><button className="text-link" onClick={() => show({ kind: 'create' })}>Write the first post</button></Empty>}
         {!route.post && route.q && search && 'data' in search && (route.offset > 0 || search.data.next !== null) && <div className="button-row">
-          {route.offset > 0 && <a className="button secondary" href={`#home?q=${encodeURIComponent(route.q)}&offset=${Math.max(0, route.offset - 20)}`}>Previous</a>}
-          {search.data.next !== null && <a className="button secondary" href={`#home?q=${encodeURIComponent(route.q)}&offset=${search.data.next}`}>Next</a>}
+          {route.offset > 0 && <Link className="button secondary" href={`/feed?q=${encodeURIComponent(route.q)}&offset=${Math.max(0, route.offset - 20)}`}>Previous</Link>}
+          {search.data.next !== null && <Link className="button secondary" href={`/feed?q=${encodeURIComponent(route.q)}&offset=${search.data.next}`}>Next</Link>}
         </div>}
       </div>
       <HomeAside dashboard={dashboard} go={go} showJob={(job) => show({ kind: 'job', id: job.id })} showPerson={showPerson} action={action} />
@@ -143,48 +143,53 @@ function PageHeading({ title, copy, children }: { title: string; copy?: string; 
   return <div className="page-intro"><div><h1>{title}</h1>{copy && <p>{copy}</p>}</div>{children}</div>;
 }
 
-export function Network({ dashboard, action, showPerson }: Props) {
-  const [filter, setFilter] = useState('Discover');
-  const people = dashboard.people.filter((person) => filter === 'Discover' ? person.connection !== 'connected' :
-    filter === 'Connections' ? person.connection === 'connected' : ['received', 'sent'].includes(person.connection));
-  return <>
-    <PageHeading title="My network" copy="Find people in your field and manage your connections." />
-    <FilterTabs values={['Discover', 'Connections', 'Requests']} current={filter} change={setFilter} />
-    {people.length ? <div className="people-grid">{people.map((person) => <article className="card person-card" key={person.id}>
-      <ProfilePreview person={person} action={action} className="network-profile-preview"><button className="person-card-info" onClick={() => showPerson(person.id)}>
-        <Avatar person={person} size={56} /><strong>{person.name}</strong><small>{person.headline || 'Linkedup Pro member'}</small>
-      </button></ProfilePreview>
-      {person.location && <span className="person-location"><MapPin size={14} /> {person.location}</span>}
-      {person.connection === 'none' ? <button className="button secondary" onClick={() => action(`connections/${person.id}`, { action: 'request' }, 'Request sent')}><UserRoundPlus size={17} /> Connect</button> : <PersonAction person={person} action={action} />}
-      {person.connection === 'connected' && <button className="text-link" onClick={() => action(`connections/${person.id}`, { action: 'remove' }, 'Connection removed')}>Remove connection</button>}
-    </article>)}</div> : <Empty title={filter === 'Requests' ? 'No connection requests' : 'No people to show'} />}
-  </>;
-}
-
 export function FilterTabs({ values, current, change }: { values: string[]; current: string; change: (value: string) => void }) {
   return <div className="filter-tabs" aria-label="Filter view">{values.map((value) => <button
     aria-pressed={current === value} key={value} onClick={() => change(value)}>{value}</button>)}</div>;
 }
 
-export function Jobs({ dashboard, action, show, area, changeArea, recommend }: Props & {
-  area: string; changeArea: (value: string) => void; recommend: boolean;
+export type JobsArea = 'Explore' | 'Saved' | 'Applications' | 'Job alerts' | 'Manage jobs';
+
+export function Jobs({ dashboard, action, show, area, changeArea }: Props & {
+  area: JobsArea; changeArea: (value: JobsArea) => void;
 }) {
-  return <>
+  const tracker = area === 'Saved' || area === 'Applications';
+  const applications = () => changeArea('Applications');
+  const areas = ['Explore', 'Job tracker', 'Job alerts', 'Manage jobs'] as const;
+  return <div className="jobs-workspace">
     <PageHeading title="Jobs" copy="Find opportunities and follow your applications."><div className="ai-action-row">
-      {dashboard.me.aiAvailable && <a className="button secondary" href="#ai?tab=search"><Sparkles size={17} /> AI job search</a>}
+      {dashboard.me.aiAvailable && <Link className="button secondary" href="/ai?tab=search"><Sparkles size={17} /> AI job search</Link>}
       <button className="button primary" onClick={() => show({ kind: 'newJob' })}><Plus size={18} /> Post a job</button></div></PageHeading>
-    <FilterTabs values={['Explore', 'My applications', 'Job alerts', 'Manage jobs']} current={area} change={changeArea} />
-    {area === 'Explore' && <JobFinder key={String(recommend)} initiallyRecommended={recommend}
-      dashboard={dashboard} action={action} open={(id) => show({ kind: 'job', id })} />}
+    <div className="filter-tabs jobs-tabs" role="group" aria-label="Jobs sections">
+      {areas.map((name) => <button type="button" key={name} aria-pressed={name === (tracker ? 'Job tracker' : area)} onClick={() => {
+        if (name === 'Job tracker') { if (!tracker) changeArea('Saved'); }
+        else changeArea(name);
+      }}>{name}</button>)}
+    </div>
+    {area === 'Explore' && <JobFinder dashboard={dashboard} action={action} />}
     {area === 'Job alerts' && <JobAlerts />}
-    {area === 'My applications' && (dashboard.applications.length ? <div className="column-stack">{dashboard.applications.map((application) => <section className="card content-card" key={application.id}>
-      <div className="section-heading"><div><h2>{application.title}</h2><p className="muted">{application.company}</p></div><span className="status violet">{application.timeline[0]?.status}</span></div>
-      <Timeline events={application.timeline} />
-      <ResumeLink application={application} />
-      <ScreeningAnswers answers={application.screeningAnswers} />
-    </section>)}</div> : <Empty title="No applications yet">Jobs you apply for will appear here with status updates.</Empty>)}
+    {tracker && <div className="job-tracker">
+      <div className="job-tracker-tabs" role="group" aria-label="Job tracker views">
+        <button type="button" className="button secondary compact" aria-pressed={area === 'Saved'} onClick={() => changeArea('Saved')}>Saved</button>
+        <button type="button" className="button secondary compact" aria-pressed={area === 'Applications'} onClick={applications}>Applications</button>
+      </div>
+      {area === 'Saved' ? <JobResults entries={dashboard.applications} action={action} /> :
+        dashboard.applications.length ? <div className="column-stack">{dashboard.applications.map((application) => {
+          const latest = application.timeline[0];
+          return <article className="card content-card job-application-card" key={application.id}>
+            <div className="section-heading"><div><h2><Link className="job-application-title" prefetch={false}
+              href={jobPageHref(application.jobId,'applications')}>{application.title}</Link></h2><p className="muted">{application.company}</p></div>
+              <div className="job-application-status"><span className="status violet">{latest?.status ?? 'Submitted'}</span>
+                {latest && <small className="muted">Updated {day(latest.createdAt)}</small>}</div>
+            </div>
+            {!!application.timeline.length && <details className="job-application-timeline"><summary>Application timeline</summary><Timeline events={application.timeline} /></details>}
+            <ResumeLink application={application} />
+            <ScreeningAnswers answers={application.screeningAnswers} />
+          </article>;
+        })}</div> : <Empty title="No applications yet">Applications submitted through Linkedup Pro appear here with status updates.</Empty>}
+    </div>}
     {area === 'Manage jobs' && <HiringWorkspace dashboard={dashboard} action={action} show={show} />}
-  </>;
+  </div>;
 }
 
 function LegacyProfile({ dashboard, show, action }: Props) {
@@ -193,7 +198,7 @@ function LegacyProfile({ dashboard, show, action }: Props) {
     <PageHeading title="My profile" />
     {me.onboardingStatus === 'deferred' && <section className="card content-card section-heading">
       <div><h2>Finish setting up your profile</h2><p className="muted">Add your professional details and choose what you want to do first.</p></div>
-      <a className="button secondary" href={onboardingHref('/#profile', true)}>Continue setup</a>
+      <Link className="button secondary" href={onboardingHref('/profile', true)}>Continue setup</Link>
     </section>}
     <section className="card profile-full"><div className="profile-pattern">{me.hasBanner
       ? <img src={profilePicture(me.id, 'banner')} alt="" className="profile-banner-photo" />
@@ -217,7 +222,7 @@ function LegacyProfile({ dashboard, show, action }: Props) {
   </>;
 }
 
-export function Profile({ dashboard, show, action }: Props) {
+export function Profile({ dashboard, show, action, showPerson }: Props) {
   const me = dashboard.me;
   const [addSectionRequest,setAddSectionRequest] = useState(0);
   const [detailsRequest,setDetailsRequest] = useState(0);
@@ -305,7 +310,7 @@ export function Profile({ dashboard, show, action }: Props) {
   return <div className="profile-page-shell">
     {me.onboardingStatus === 'deferred' && <section className="card content-card profile-setup-callout section-heading">
       <div><h2>Finish setting up your profile</h2><p className="muted">Add your professional details and choose what you want to do first.</p></div>
-      <a className="button secondary" href={onboardingHref('/#profile', true)}>Continue setup</a>
+      <Link className="button secondary" href={onboardingHref('/profile', true)}>Continue setup</Link>
     </section>}
 
     <div className="profile-page-layout">
@@ -364,7 +369,7 @@ export function Profile({ dashboard, show, action }: Props) {
 
         <section className="card content-card profile-analytics-card">
           <div className="profile-analytics-heading"><div><h2><ChartNoAxesColumn size={19} /> Analytics</h2>
-            <p>Private performance insights from the last 30 days.</p></div><a className="text-link" href="#analytics">View all analytics</a></div>
+            <p>Private performance insights from the last 30 days.</p></div><Link className="text-link" href="/analytics">View all analytics</Link></div>
           {!profileAnalytics && <div className="profile-analytics-loading" aria-label="Loading profile analytics"><span /><span /><span /><span /></div>}
           {profileAnalytics && 'error' in profileAnalytics && <p className="profile-analytics-error" role="alert">Analytics could not be loaded right now.</p>}
           {profileAnalytics && 'data' in profileAnalytics && <dl className="profile-analytics-metrics">
@@ -404,7 +409,7 @@ export function Profile({ dashboard, show, action }: Props) {
             <button className="icon-btn profile-activity-edit" type="button" aria-label="Choose activity content" title="Edit activity view"
               onClick={() => { setActivityDraft(activityData?.selected ?? 'posts'); setActivityEditorOpen(true); }}><Pencil size={17} /></button>
             <button className="button primary compact" onClick={() => show({ kind: 'create' })}><Plus size={16} /> Create post</button>
-            <a className="text-link" href="#home">View feed</a>
+            <Link className="text-link" href="/feed">View feed</Link>
           </div></div>
           {profileActivity && 'error' in profileActivity && <p className="profile-analytics-error" role="alert">Activity could not be loaded right now.</p>}
           {activityItems.length ? <div className="profile-activity-list">{activityItems.map((item) => <article key={`${item.type}-${item.id}`}>
@@ -428,13 +433,13 @@ export function Profile({ dashboard, show, action }: Props) {
             <button className="text-link" onClick={() => setDetailsRequest((value) => value + 1)}><Pencil size={14} /> Edit</button></div>
           <div className="profile-contact-list"><a href={`mailto:${me.email}`}><Mail size={17} /><span>{me.email}</span></a>
             {me.location && <p><MapPin size={17} /><span>{me.location}</span></p>}
-            {me.publicProfile && <a href={profilePath}><Globe2 size={17} /><span>View public profile</span></a>}</div>
+            {me.publicProfile && <Link href={profilePath}><Globe2 size={17} /><span>View public profile</span></Link>}</div>
         </section>
 
         <section className="card profile-side-card">
-          <div className="profile-side-heading"><span><UsersRound size={19} /> People you may know</span><a className="text-link" href="#network">See all</a></div>
+          <div className="profile-side-heading"><span><UsersRound size={19} /> People you may know</span><Link className="text-link" href="/network">See all</Link></div>
           <div className="profile-network-list">{suggestions.map((person) => <div key={person.id}>
-            <ProfilePreview person={person} action={action}><button className="profile-network-person" onClick={() => window.location.hash = `member?person=${encodeURIComponent(person.id)}`}>
+            <ProfilePreview person={person} action={action}><button className="profile-network-person" onClick={() => showPerson(person.id)}>
               <Avatar person={person} size={40} /><span><strong>{person.name}</strong><small>{person.headline || 'Linkedup Pro member'}</small></span>
             </button></ProfilePreview>
             <button className="button secondary compact" onClick={() => void action(`connections/${person.id}`,
@@ -500,17 +505,14 @@ export function Profile({ dashboard, show, action }: Props) {
 }
 
 export function Saved({ dashboard, show, showPerson, action }: Props) {
-  const [tab, setTab] = useState('Posts');
+  const router = useRouter();
   const posts = dashboard.posts.filter((post) => post.saved);
-  const jobs = dashboard.jobs.filter((job) => job.saved);
   return <>
     <PageHeading title="Saved" copy="Return to posts and jobs you’ve bookmarked." />
-    <FilterTabs current={tab} values={['Posts', 'Jobs']} change={setTab} />
-    {tab === 'Posts' ? posts.length ? <div className="post-stack narrow">{posts.map((post) =>
+    <FilterTabs current="Posts" values={['Posts', 'Jobs']} change={(tab) => { if (tab === 'Jobs') router.push('/jobs?tab=saved'); }} />
+    {posts.length ? <div className="post-stack narrow">{posts.map((post) =>
       <FeedPost key={post.id} post={post} dashboard={dashboard} action={action} showPerson={showPerson} showContext
-        openJob={(id) => show({ kind: 'job', id })} showReport={(id) => show({ kind: 'report', id })} />)}</div> : <Empty title="No saved posts yet" /> :
-      jobs.length ? <div className="jobs-grid">{jobs.map((job) => <JobListItem key={job.id} job={job} showJob={() => show({ kind: 'job', id: job.id })}
-        save={() => void action(`jobs/${job.id}/save`, { active: false }, 'Job removed from saved')} />)}</div> : <Empty title="No saved jobs yet" />}
+        openJob={(id) => show({ kind: 'job', id })} showReport={(id) => show({ kind: 'report', id })} />)}</div> : <Empty title="No saved posts yet" />}
   </>;
 }
 
@@ -518,7 +520,7 @@ export function SettingsView({ dashboard, action, demo, logout, reload }: {
   dashboard: Dashboard; action: Action; demo: () => void; logout: () => void; reload: () => Promise<unknown>;
 }) {
   return <><PageHeading title="Settings" /><section className="card content-card"><h2>Account</h2><p className="body-copy">{dashboard.me.email}</p>
-    <div className="button-row"><a className="button secondary" href="#billing?tab=invoices">Billing history</a>
+    <div className="button-row"><Link className="button secondary" href="/billing?tab=invoices">Billing history</Link>
       <button className="button secondary" onClick={logout}>Sign out</button>
       {dashboard.demoMode && <button className="button secondary" onClick={demo}>Switch demo account</button>}</div></section>
     <AccountSecurity dashboard={dashboard} reload={reload} />

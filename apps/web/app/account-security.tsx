@@ -60,7 +60,7 @@ export function AccountSecurity({ dashboard,reload }: { dashboard: Dashboard; re
             onClick={async () => {
               setStatus(''); setLinking(true);
               const address = window.location.origin;
-              try { await openProvider(provider,address+'/#settings',address+'/?oauth=link-failed#settings',true); }
+              try { await openProvider(provider,address+'/settings',address+'/settings?oauth=link-failed',true); }
               catch (error) { setStatus((error as Error).message); setLinking(false); }
             }}>Link {providerLabels[provider]}</button>}
       </div>

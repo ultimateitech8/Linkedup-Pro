@@ -88,6 +88,9 @@ const jobFilters = z.object({
   type: z.union([jobEmploymentTypes,z.literal('')]).default('')
 });
 export const jobFinderInput = jobFilters.extend({
+  companyId: positiveId.optional(),
+  postedWithin: z.enum(['24h','7d','30d']).optional(),
+  applyType: z.enum(['internal','external']).optional(),
   experience: z.union([z.enum(experienceLevels),z.literal('')]).default(''),
   salary: z.preprocess((value) => value === '' ? undefined : value, z.coerce.number().int().min(0).max(100_000_000).optional()),
   currency: z.union([z.enum(salaryCurrencies),z.literal('')]).default(''),
@@ -100,18 +103,33 @@ export const alertInput = jobFilters.extend({ companyId: positiveId.optional() }
 const skillScore = (required: string, profile: string) => `(SELECT count(*)::int FROM unnest(${required}) skill
   WHERE EXISTS(SELECT 1 FROM unnest(${profile}) possessed WHERE lower(btrim(possessed))=lower(btrim(skill))))`;
 const jobKeyword = "lower(concat_ws(' ',j.title,j.description,COALESCE(c.name,j.company),array_to_string(j.required_skills,' ')))";
+const postedHours = { '24h': 24, '7d': 168, '30d': 720 };
+const jobsPageSize = 24;
 export async function findJobs(member: string, filter: z.output<typeof jobFinderInput>) {
   const { rows } = await db.query(`SELECT ${jobFields}, ${skillScore('j.required_skills','p.skills')} AS "matchedSkills"
     FROM jobs j LEFT JOIN professional_companies c ON c.id=j.company_id LEFT JOIN profiles p ON p.user_id=$1
     LEFT JOIN member_onboarding setup ON setup.user_id=$1
     WHERE ${openJob} AND ($2='' OR strpos(${jobKeyword},lower($2))>0)
       AND ($3='' OR strpos(lower(j.location),lower($3))>0) AND ($4='' OR j.work_mode=$4) AND ($5='' OR j.employment_type=$5)
-      AND ($6='' OR j.experience_level=$6) AND ($7::int IS NULL OR (j.salary_min>=$7 AND j.salary_currency=$8))
+      AND ($6='' OR j.experience_level=$6) AND ($7::int IS NULL OR j.salary_min>=$7) AND ($8='' OR j.salary_currency=$8)
+      AND ($11::int IS NULL OR j.company_id=$11)
+      AND ($12::int IS NULL OR j.created_at>=now()-$12*interval '1 hour')
+      AND ($13::text IS NULL OR (NULLIF(j.apply_url,'') IS NOT NULL)=($13='external'))
     ORDER BY CASE WHEN $9='yes' AND setup.target_role<>'' AND strpos(lower(j.title),lower(setup.target_role))>0 THEN 1 ELSE 0 END DESC,
       CASE WHEN $9='yes' THEN ${skillScore('j.required_skills','p.skills')} ELSE 0 END DESC,j.created_at DESC,j.id DESC
-    LIMIT 25 OFFSET $10`, [member,filter.q,filter.location,filter.mode,filter.type,filter.experience,filter.salary ?? null,filter.currency,
-      filter.recommend,(filter.page-1)*24]);
-  return { jobs: rows.slice(0,24), more: rows.length>24 };
+    LIMIT ${jobsPageSize + 1} OFFSET $10`, [member,filter.q,filter.location,filter.mode,filter.type,filter.experience,filter.salary ?? null,filter.currency,
+      filter.recommend,(filter.page-1)*jobsPageSize,filter.companyId ?? null,
+      filter.postedWithin ? postedHours[filter.postedWithin] : null,filter.applyType ?? null]);
+  return { jobs: rows.slice(0,jobsPageSize), more: filter.page < 500 && rows.length > jobsPageSize };
+}
+
+export async function savedJobs(member: string, after?: number) {
+  const { rows } = await db.query<{ id: number }>(`SELECT ${jobFields}
+    FROM saved_jobs saved JOIN jobs j ON j.id=saved.job_id
+    WHERE saved.user_id=$1 AND j.moderation_hidden_at IS NULL AND ($2::int IS NULL OR j.id<$2)
+    ORDER BY j.id DESC LIMIT ${jobsPageSize + 1}`, [member,after ?? null]);
+  const jobs = rows.slice(0,jobsPageSize);
+  return { jobs, next: rows.length > jobsPageSize ? jobs[jobs.length - 1].id : null };
 }
 
 export async function saveAlert(member: string, fields: z.output<typeof alertInput>) {

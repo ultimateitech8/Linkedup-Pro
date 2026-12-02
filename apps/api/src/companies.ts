@@ -7,6 +7,9 @@ import { verifiedCompany } from './company-verification.js';
 import { listCompanyPosts } from './posts.js';
 import type { Cover } from './publication-cover.js';
 import { notifyMember } from './realtime.js';
+import { companyCapability } from './company-access.js';
+import { eligibleMember, acceptedPair } from './network.js';
+import { companyExtras } from './company-workspace.js';
 
 type Role = 'none' | 'requested' | 'employee' | 'admin' | 'owner';
 type BrandKind = 'logo' | 'banner';
@@ -28,11 +31,17 @@ const summary = `
     ${role} AS role,
     EXISTS(SELECT 1 FROM company_followers f WHERE f.company_id=c.id AND f.user_id=$1) AS following,
     (SELECT count(*)::int FROM company_followers f WHERE f.company_id=c.id) AS "followerCount",
-    (SELECT count(*)::int FROM company_members m WHERE m.company_id=c.id AND m.role IN ('employee','admin')) AS "employeeCount"
+    (SELECT count(*)::int FROM company_members m WHERE m.company_id=c.id AND m.role IN ('employee','admin')) AS "employeeCount",
+    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND NOT j.closed AND j.moderation_hidden_at IS NULL) AS "openRoles",
+    (SELECT count(*)::int FROM company_members m JOIN "user" person ON person.id=m.user_id
+      WHERE m.company_id=c.id AND m.role IN ('employee','admin') AND ${eligibleMember('person')} AND ${acceptedPair('person.id','$1')}) AS "connectionsHere",
+    jsonb_build_object('content',${companyCapability('c.id','$1','content')},'hiring',${companyCapability('c.id','$1','hiring')},
+      'analytics',${companyCapability('c.id','$1','analytics')}) AS permissions
   FROM professional_companies c ${viewer}`;
 
 type CompanyRow = {
   id: number; name: string; role: Role; followerCount: number; employeeCount: number;
+  permissions: { content: boolean; hiring: boolean; analytics: boolean };
 };
 type Organization = { name: string; ownerId: string; role: Role };
 
@@ -70,6 +79,22 @@ export async function listCompanies(member: string) {
   return (await db.query(`${summary} ORDER BY lower(c.name),c.id LIMIT 200`, [member])).rows;
 }
 
+export async function companyDirectory(member: string, filters: {
+  q: string; industry: string; location: string; size: string; verified?: boolean; hiring?: boolean;
+  view: 'discover' | 'following' | 'managed'; offset: number;
+}) {
+  const { rows } = await db.query(`SELECT * FROM (${summary}) companies WHERE
+    ($2='' OR strpos(lower(concat_ws(' ',name,industry,headquarters,array_to_string(locations,' '))),lower($2))>0)
+    AND ($3='' OR strpos(lower(industry),lower($3))>0)
+    AND ($4='' OR strpos(lower(concat_ws(' ',headquarters,array_to_string(locations,' '))),lower($4))>0)
+    AND ($5='' OR size=$5) AND (NOT $6 OR verified) AND (NOT $7 OR "openRoles">0)
+    AND ($8='discover' OR ($8='following' AND following) OR ($8='managed' AND
+      (role IN ('owner','admin') OR permissions @> '{"content":true}' OR permissions @> '{"hiring":true}' OR permissions @> '{"analytics":true}')))
+    ORDER BY lower(name),id LIMIT 25 OFFSET $9`,[member,filters.q,filters.industry,filters.location,filters.size,
+      !!filters.verified,!!filters.hiring,filters.view,filters.offset]);
+  return { items: rows.slice(0,24), next: rows.length > 24 && filters.offset + 24 <= 100_000 ? filters.offset + 24 : null };
+}
+
 export async function createCompany(member: string, input: CompanyInput) {
   return (await db.query<{ id: number }>(
     `WITH created AS (
@@ -105,29 +130,32 @@ export async function viewCompany(member: string, id: number) {
   const company = (await db.query<CompanyRow>(`${summary} WHERE c.id=$2`, [member, id])).rows[0];
   if (!company) throw new NotFoundException('This company is unavailable.');
   const manage = isAdmin(company.role);
-  const [posts, jobs, team, pages, requests, stats, hidden] = await Promise.all([
+  const [posts, jobs, team, pages, requests, stats, hidden, extras] = await Promise.all([
     listCompanyPosts(member, id),
     db.query(`SELECT ${jobFields} FROM jobs j WHERE j.company_id=$2 AND NOT j.closed AND j.moderation_hidden_at IS NULL ORDER BY j.created_at DESC LIMIT 100`, [member, id]),
     db.query(`SELECT u.id,u.name,u.image,COALESCE(p.headline,'') AS headline,
-      CASE WHEN c.owner_id=u.id THEN 'owner' ELSE m.role END AS role
+      CASE WHEN c.owner_id=u.id THEN 'owner' ELSE m.role END AS role,${acceptedPair('u.id','$2')} AS connected,
+      COALESCE((SELECT array_agg(permission ORDER BY permission) FROM company_permissions access
+        WHERE access.company_id=m.company_id AND access.user_id=u.id AND $3),'{}') AS permissions
       FROM company_members m JOIN professional_companies c ON c.id=m.company_id JOIN "user" u ON u.id=m.user_id
-      LEFT JOIN profiles p ON p.user_id=u.id WHERE m.company_id=$1 AND m.role IN ('employee','admin')
-      ORDER BY (c.owner_id=u.id) DESC,(m.role='admin') DESC,u.name,u.id LIMIT 150`, [id]),
+      LEFT JOIN profiles p ON p.user_id=u.id WHERE m.company_id=$1 AND m.role IN ('employee','admin') AND ${eligibleMember('u')}
+      ORDER BY connected DESC,(c.owner_id=u.id) DESC,(m.role='admin') DESC,u.name,u.id LIMIT 150`, [id,member,manage]),
     db.query('SELECT id,kind,title,description,url FROM company_showcases WHERE company_id=$1 ORDER BY id DESC LIMIT 100', [id]),
     manage ? db.query(`SELECT u.id,u.name,u.image,COALESCE(p.headline,'') AS headline,m.requested_at AS "requestedAt"
         FROM company_members m JOIN "user" u ON u.id=m.user_id LEFT JOIN profiles p ON p.user_id=u.id
         WHERE m.company_id=$1 AND m.role='requested' ORDER BY m.requested_at,u.id LIMIT 100`, [id]) : null,
-    manage ? db.query(`SELECT
+    company.permissions.analytics ? db.query(`SELECT
       (SELECT count(*)::int FROM company_visits WHERE company_id=$1) AS "visitorCount",
       (SELECT count(*)::int FROM jobs WHERE company_id=$1 AND NOT closed AND moderation_hidden_at IS NULL) AS "openJobs",
       (SELECT count(*)::int FROM posts WHERE company_id=$1 AND hidden_at IS NULL AND company_hidden_at IS NULL) AS "updateCount"`, [id]) :
       recordCompanyView(member, id),
-    manage ? db.query(`SELECT id,body FROM posts WHERE company_id=$1 AND company_hidden_at IS NOT NULL AND hidden_at IS NULL
-      ORDER BY company_hidden_at DESC LIMIT 100`, [id]) : null
+    company.permissions.content ? db.query(`SELECT id,body FROM posts WHERE company_id=$1 AND company_hidden_at IS NOT NULL AND hidden_at IS NULL
+      ORDER BY company_hidden_at DESC LIMIT 100`, [id]) : null,
+    companyExtras(id,member)
   ]);
   return { company, posts: posts.rows, jobs: jobs.rows, team: team.rows, pages: pages.rows, requests: requests?.rows ?? [],
-    analytics: manage ? { ...stats.rows[0], followerCount: company.followerCount, employeeCount: company.employeeCount } : null,
-    hidden: hidden?.rows ?? [] };
+    analytics: company.permissions.analytics ? { ...stats.rows[0], followerCount: company.followerCount, employeeCount: company.employeeCount } : null,
+    hidden: hidden?.rows ?? [], ...extras };
 }
 
 export async function companyImage(id: number, kind: BrandKind, publicOnly = false) {
@@ -171,7 +199,7 @@ export async function changeCompanyMembership(member: { id: string; name: string
     }
     if (company.role !== 'none') return [];
     await client.query("INSERT INTO company_members(company_id,user_id,role) VALUES($1,$2,'requested')", [id, member.id]);
-    return notifyTeam(client, id, member.id, `${member.name} requested to join ${company.name}.`, true);
+    return notifyTeam(client, id, member.id, `${member.name} requested employment confirmation at ${company.name}.`, true);
   });
   recipients.forEach(notifyMember);
 }
@@ -192,7 +220,7 @@ export async function decideCompanyMembership(member: string, id: number, target
       } else {
         await client.query('DELETE FROM company_members WHERE company_id=$1 AND user_id=$2', [id, target]);
       }
-      message = `Your request to join ${company.name} was ${action === 'approve' ? 'approved' : 'declined'}.`;
+      message = `Your employment confirmation at ${company.name} was ${action === 'approve' ? 'approved' : 'declined'}.`;
     } else {
       if (entry.role === 'requested') throw new ConflictException('Approve this membership request first.');
       if (company.role !== 'owner' && (action !== 'remove' || entry.role === 'admin')) {
@@ -207,6 +235,7 @@ export async function decideCompanyMembership(member: string, id: number, target
         }
         await client.query('UPDATE company_members SET role=$3 WHERE company_id=$1 AND user_id=$2',
           [id, target, action === 'demote' ? 'employee' : 'admin']);
+        await client.query('DELETE FROM company_permissions WHERE company_id=$1 AND user_id=$2', [id,target]);
         message = action === 'transfer' ? `You now own the ${company.name} page.` :
           `Your role at ${company.name} changed to ${action === 'promote' ? 'admin' : 'employee'}.`;
       }
@@ -217,9 +246,14 @@ export async function decideCompanyMembership(member: string, id: number, target
   notifyMember(target);
 }
 
+async function requireContent(client: PoolClient, member: string, id: number) {
+  if (!(await client.query(`SELECT 1 WHERE ${companyCapability('$1','$2','content')}`, [id,member])).rowCount)
+    throw new ForbiddenException('Company content access is required.');
+}
+
 export async function addCompanyUpdate(member: string, id: number, body: string, notifyEmployees: boolean) {
   const recipients = await withCompany(member, id, async (client, company) => {
-    requireAdmin(company);
+    await requireContent(client,member,id);
     await client.query('INSERT INTO posts(author_id,company_id,body) VALUES($1,$2,$3)', [member, id, body]);
     return notifyEmployees ? notifyTeam(client, id, member, `${company.name} shared a new update with employees.`) : [];
   });
@@ -227,8 +261,8 @@ export async function addCompanyUpdate(member: string, id: number, body: string,
 }
 
 export async function moderateCompanyUpdate(member: string, id: number, post: number, hide: boolean) {
-  await withCompany(member, id, async (client, company) => {
-    requireAdmin(company);
+  await withCompany(member, id, async (client) => {
+    await requireContent(client,member,id);
     const changed = await client.query(
       `UPDATE posts SET company_hidden_at=CASE WHEN $3 THEN now() ELSE NULL END
        WHERE id=$1 AND company_id=$2 AND hidden_at IS NULL AND (company_hidden_at IS NULL)=$3`, [post, id, hide]
@@ -238,8 +272,8 @@ export async function moderateCompanyUpdate(member: string, id: number, post: nu
 }
 
 export async function saveCompanyPage(member: string, id: number, fields: PageInput, page?: number) {
-  return withCompany(member, id, async (client, company) => {
-    requireAdmin(company);
+  return withCompany(member, id, async (client) => {
+    await requireContent(client,member,id);
     const values = [id, fields.kind, fields.title, fields.description, fields.url || null];
     const result = page ? await client.query<{ id: number }>(
       'UPDATE company_showcases SET kind=$2,title=$3,description=$4,url=$5 WHERE company_id=$1 AND id=$6 RETURNING id', [...values, page]
@@ -252,9 +286,20 @@ export async function saveCompanyPage(member: string, id: number, fields: PageIn
 }
 
 export async function removeCompanyPage(member: string, id: number, page: number) {
-  await withCompany(member, id, async (client, company) => {
-    requireAdmin(company);
+  await withCompany(member, id, async (client) => {
+    await requireContent(client,member,id);
     const deleted = await client.query('DELETE FROM company_showcases WHERE company_id=$1 AND id=$2', [id, page]);
     if (!deleted.rowCount) throw new NotFoundException('This page is unavailable.');
+  });
+}
+
+export async function editCompanyPermissions(member: string, id: number, target: string, permissions: string[]) {
+  return withCompany(member,id,async (client,company) => {
+    requireAdmin(company);
+    const eligible = await client.query("SELECT 1 FROM company_members WHERE company_id=$1 AND user_id=$2 AND role='employee' AND user_id<>$3",[id,target,company.ownerId]);
+    if (!eligible.rowCount) throw new NotFoundException('Choose an employee.');
+    await client.query('DELETE FROM company_permissions WHERE company_id=$1 AND user_id=$2',[id,target]);
+    await client.query('INSERT INTO company_permissions SELECT $1,$2,value FROM unnest($3::text[]) AS value',[id,target,permissions]);
+    return { ok: true };
   });
 }

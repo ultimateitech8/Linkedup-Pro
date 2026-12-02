@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { BarChart3, Building2 } from 'lucide-react';
 import { Empty } from './components';
@@ -16,7 +17,7 @@ export function CompanyReport({ companies }: { companies: CompanyActivity[] }) {
   return <>
     <section className="card content-card analytics-company-heading">
       <div><h2><Building2 size={20} /> {company.name}</h2><p className="analytics-meta">{company.industry} · {company.headquarters}</p>
-        <a className="text-link" href={`#companies?company=${company.id}`}>Open company page</a>
+        <Link className="text-link" href={`/companies/${company.id}`}>Open company page</Link>
       </div>
       {companies.length > 1 && <select aria-label="Choose company" value={company.id} onChange={(event) => setCompanyId(Number(event.target.value))}>
         {companies.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
@@ -86,7 +87,7 @@ export function HiringReport({ jobs }: { jobs: HiringActivity[] }) {
 
 export function CampaignReport({ campaigns }: { campaigns: CampaignActivity[] }) {
   if (!campaigns.length) return <Empty title="No published campaigns to report">
-    <a className="text-link" href="#advertising">Open Campaigns</a>
+    <Link className="text-link" href="/advertising">Open Campaigns</Link>
   </Empty>;
   const sum = (key: 'impressions' | 'clicks' | 'leads') => campaigns.reduce((total, campaign) => total + campaign[key], 0);
   return <>
@@ -99,7 +100,7 @@ export function CampaignReport({ campaigns }: { campaigns: CampaignActivity[] })
       <h2><BarChart3 size={20} /> Campaign performance</h2>
       <ReportTable label="Campaign performance" headers={['Campaign', 'Impressions', 'Unique reach', 'Clicks', 'Leads']}>
         {campaigns.map((campaign) => <tr key={campaign.id}><th scope="row">
-          <a className="text-link" href={`#advertising?campaign=${campaign.id}`}>{campaign.name}</a>
+          <Link className="text-link" href={`/advertising?campaign=${campaign.id}`}>{campaign.name}</Link>
           <small>{campaign.company} · {campaign.format}</small>
         </th><td>{numberText(campaign.impressions)}</td><td>{numberText(campaign.reach)}</td>
           <td>{numberText(campaign.clicks)}</td><td>{numberText(campaign.leads)}</td></tr>)}

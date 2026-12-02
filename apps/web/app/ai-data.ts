@@ -20,6 +20,6 @@ export type JobSkillReport = {
   id: number; title: string; company: string; requiredSkills: string[]; profileSkills: string[];
   matched: string[]; missingFromProfile: string[];
 };
-export const fitHref = (id: number) => '#ai?tab=fit&job=' + id;
+export const fitHref = (id: number) => '/ai?tab=fit&job=' + id;
 export const splitSkills = (value: FormDataEntryValue | null | undefined) =>
   String(value ?? '').split(',').map((skill) => skill.trim()).filter(Boolean);

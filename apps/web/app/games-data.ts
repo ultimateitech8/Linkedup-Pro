@@ -25,7 +25,7 @@ export type Leaderboard = { day: string; entries: { id: string; name: string; im
 export type GameTab = 'play' | 'stats' | 'leaderboard';
 
 export function gameHref(game: GameId, tab: GameTab = 'play') {
-  return `#games?game=${game}${tab === 'play' ? '' : `&tab=${tab}`}`;
+  return `/games?game=${game}${tab === 'play' ? '' : `&tab=${tab}`}`;
 }
 
 const dayLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });

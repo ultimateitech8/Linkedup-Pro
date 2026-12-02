@@ -24,6 +24,7 @@ import { HiringController } from './hiring-controller.js';
 import { OnboardingController } from './onboarding.js';
 import { RegistrationController } from './registration-controller.js';
 import { DiscoveryController } from './discovery-controller.js';
+import { NetworkController } from './network-controller.js';
 import { IntegrationsController } from './integrations-controller.js';
 import { PlatformAdminController } from './platform-admin-controller.js';
 import { importLegacyMessages } from './inbox.js';
@@ -39,7 +40,7 @@ import { seed } from './seed.js';
   controllers: [PlatformController, GroupsController, EventsController, PublicationsController, CompaniesController,
     LearningController, ServicesController, SalesController, AdvertisingController, AnalyticsController, AiController,
     BillingController, PublicController, GamesController, FeedController, ProfileDetailsController, InboxController, HiringController,
-    IntegrationsController, PlatformAdminController, OnboardingController, RegistrationController, DiscoveryController]
+    IntegrationsController, PlatformAdminController, OnboardingController, RegistrationController, DiscoveryController, NetworkController]
 })
 class PlatformModule {}
 

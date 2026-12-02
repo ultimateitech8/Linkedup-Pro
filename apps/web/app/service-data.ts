@@ -32,8 +32,8 @@ export type RequestDetail = ServiceRequest & {
 };
 
 export const serviceProviderHref = (providerId: number, offeringId?: number) =>
-  `#services?provider=${providerId}${offeringId ? `&listing=${offeringId}` : ''}`;
-export const serviceRequestHref = (requestId: number) => '#services?request=' + requestId;
+  `/services?provider=${providerId}${offeringId ? `&listing=${offeringId}` : ''}`;
+export const serviceRequestHref = (requestId: number) => '/services?request=' + requestId;
 export const serviceWorkMode = (mode: ServiceMode) => mode === 'Both' ? 'Remote and on-site' : mode;
 export const quoteAmount = (proposal: Proposal) => new Intl.NumberFormat(undefined, {
   style: 'currency', currency: proposal.currency, currencyDisplay: 'code', minimumFractionDigits: proposal.amount % 100 === 0 ? 0 : 2

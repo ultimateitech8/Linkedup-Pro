@@ -1,5 +1,7 @@
 import type { AccessOptions, OnboardingStatus } from './data';
+import type { TeamProject } from './company-data';
 import { adminHref, isAdminSection } from './admin-navigation';
+import { isWorkspaceSection, legacyWorkspaceHref, positiveRouteId } from './workspace-routes';
 
 export type PublicAccess = AccessOptions & { memberId: string | null; onboardingStatus?: OnboardingStatus };
 export const guestAccess: PublicAccess = { memberId: null, demoMode: false, emailEnabled: false, inviteOnly: true };
@@ -12,7 +14,12 @@ export type PublicJobDetail = PublicJob & {
   description: string; salary: string; requiredSkills: string[]; responseDate: string | null;
   canManage: boolean; saved: boolean; applied: boolean;
   applyUrl: string | null; screeningQuestions: string[]; experienceLevel: string | null;
+  companyVerified: boolean; similarJobs: SimilarJob[];
 };
+export type SimilarJob = Pick<PublicJob, 'id' | 'title' | 'company' | 'companyId' | 'hasLogo' | 'location' | 'workMode' | 'employmentType'> & {
+  salary: string; reason: 'Shared skills' | 'Similar role' | 'Same company';
+};
+export type MemberJobDetail = PublicJobDetail & { closed: boolean; hiddenByModeration: boolean; publiclyListed: boolean; teamProjects: TeamProject[] };
 export type PublicCompany = {
   id: number; name: string; industry: string; headquarters: string; workplace: string; hasLogo: boolean; openRoles: number; verified: boolean;
 };
@@ -55,9 +62,10 @@ export function publicQuery(values: Record<string, string | number>) {
   return query.size ? '?' + query.toString() : '';
 }
 
-export function positivePublicId(value: string) {
-  return /^\d{1,10}$/.test(value) && Number(value) > 0 && Number(value) <= 2147483647;
-}
+export const positivePublicId = positiveRouteId;
+
+export type JobPageSource = 'saved' | 'applications' | 'manage';
+export const jobPageHref = (id: number, from?: JobPageSource) => `/jobs/${id}${from ? `?from=${from}` : ''}`;
 
 export function publicBrandPath(id: number, kind: 'logo' | 'banner') {
   return `/api/public/companies/${id}/media/${kind}`;
@@ -72,7 +80,7 @@ export function onboardingHref(next = '/', resume = false) {
 }
 
 export function safeReturn(value: string) {
-  // Return destinations are limited to guest pages and their supported continuation actions.
+  // Only known application routes can receive sign-in and onboarding continuations.
   if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u0020]/.test(value)) return '/';
   let target: URL;
   const origin = 'https://linkedup.invalid';
@@ -85,26 +93,17 @@ export function safeReturn(value: string) {
   if (target.pathname==='/account/deletion' && !target.search && /^#[A-Za-z0-9_-]{43}$/.test(target.hash)) {
     return target.pathname+target.hash;
   }
-  if (target.pathname === '/' && !target.search && /^#games(?:\?game=(?:handoff-order|portfolio-mix))?$/.test(target.hash)) {
-    return '/' + target.hash;
-  }
-  if (target.pathname === '/' && !target.search) {
-    if (target.hash === '#profile') return '/#profile';
-    const shared = /^#(?:home\?post|publications\?article)=(\d{1,10})$/.exec(target.hash);
-    if (shared && positivePublicId(shared[1])) return '/' + target.hash;
-  }
+  if (target.pathname === '/' && target.hash) return safeReturn(legacyWorkspaceHref(target.hash, target.search) ?? '/');
   const [section, id, extra] = target.pathname.slice(1).split('/');
   if (extra !== undefined) return '/';
-  if (section === 'jobs' || section === 'companies') {
-    if (id === undefined) return target.pathname + target.search;
-    if (!positivePublicId(id)) return '/';
-    const action = target.searchParams.get('intent');
-    const allowed = section === 'jobs' ? action === 'apply' || action === 'save' : action === 'follow';
-    return target.pathname + (allowed ? publicQuery({ intent: action! }) : '');
+  if (isWorkspaceSection(section)) {
+    const detail = section === 'jobs' || section === 'companies' || section === 'events' || section === 'groups';
+    if (id === undefined || (detail && positiveRouteId(id))) return target.pathname + target.search;
   }
   if (section === 'people' && id && /^[\w-]{1,128}$/.test(id)) {
     const intent = target.searchParams.get('intent');
     return target.pathname + (intent === 'message' ? '?intent=message' : '');
   }
+  if (section === 'members' && id && /^[\w-]{1,128}$/.test(id)) return target.pathname;
   return '/';
 }

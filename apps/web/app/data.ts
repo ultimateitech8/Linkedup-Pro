@@ -36,7 +36,7 @@ export type Post = {
 };
 export type Job = {
   id: number; ownerId: string; title: string; company: string; location: string; workMode: string;
-  companyId: number | null; canManage: boolean;
+  companyId: number | null; companyVerified?: boolean; canManage: boolean;
   employmentType: string; salary: string; description: string; requiredSkills: string[]; responseDate?: string;
   color: string; saved: boolean; closed: boolean; createdAt: string; publiclyListed: boolean;
   screeningQuestions: string[]; applyUrl: string | null; experienceLevel: string | null; salaryMin: number | null;
@@ -58,7 +58,7 @@ export type Hiring = Resume & { jobId: number; applicantId: string; applicant: s
 };
 export type Notification = { id: number; message: string; category: string; seen: boolean; createdAt: string; articleId?: number | null;
   companyId?: number | null; serviceRequestId?: number | null; postId?: number | null; threadId?: number | null; jobId?: number | null;
-  collaborationId?: number | null; collaborationStatus?: 'pending' | 'accepted' | 'declined' | null };
+  collaborationId?: number | null; collaborationStatus?: 'pending' | 'accepted' | 'declined' | null; networkSection?: string | null };
 export type Message = { id: number; sender: string; recipient: string; body: string; createdAt: string };
 export type LoginProvider = 'google' | 'apple';
 export type AccessOptions = { demoMode: boolean; emailEnabled: boolean; inviteOnly: boolean; loginProviders?: LoginProvider[] };

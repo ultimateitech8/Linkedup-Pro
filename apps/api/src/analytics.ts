@@ -1,4 +1,4 @@
-import { managesCompany, managesJob } from './company-access.js';
+import { companyCapability, managesCompany, managesJob } from './company-access.js';
 import { db } from './database.js';
 import { visiblePosts } from './posts.js';
 
@@ -129,7 +129,7 @@ export async function companyAnalytics(member: string, days: AnalyticsDays, comp
       COALESCE(sum((SELECT count(*) FROM analytics_post_impressions i WHERE i.post_id=post.id AND ${inDays('i.day')})),0)::int AS impressions
     FROM posts post WHERE post.company_id=c.id AND ${visiblePosts}
   ) posts
-  WHERE ${managesCompany('c.id', '$1')} AND ($4::int[] IS NULL OR c.id=ANY($4))
+  WHERE ${companyCapability('c.id','$1','analytics')} AND ($4::int[] IS NULL OR c.id=ANY($4))
   ORDER BY lower(c.name),c.id`, [member, range.from, range.until, companies]), trackingStarted()]);
   return { range, trackingSince, companies: report.rows };
 }

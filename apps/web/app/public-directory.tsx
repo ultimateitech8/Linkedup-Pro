@@ -6,29 +6,29 @@ import { loadPublic } from './public-api';
 import { employmentTypes, publicBrandPath, publicQuery, signInHref, workModes,
   type PublicAccess, type PublicCompany, type PublicFilters, type PublicJob, type PublicResults } from './public-data';
 
-type Section = 'Home' | 'Jobs' | 'Companies';
+type Section = 'Home' | 'Jobs' | 'Companies' | 'Profile';
 const directories = [{ name: 'Jobs', href: '/jobs' }, { name: 'Companies', href: '/companies' }] as const;
 
 export function PublicFrame({ access, section, returnTo = '/', children }: {
   access: PublicAccess; section?: Section; returnTo?: string; children: ReactNode;
 }) {
+  if (access.memberId) return <div className="workspace-route-content">{children}</div>;
+
   return <div className="guest-shell">
     <a href="#main-content" className="skip">Skip to content</a>
     <header className="guest-header"><div className="guest-width guest-nav">
-      <Link href={access.memberId ? '/?view=welcome' : '/'} className="brand-home-link" aria-label="Linkedup Pro home"><Brand /></Link>
+      <Link href="/" className="brand-home-link" aria-label="Linkedup Pro home"><Brand /></Link>
       <nav aria-label="Explore Linkedup Pro">
         {directories.map(({ name, href }) => <Link key={name} href={href} aria-current={section === name ? 'page' : undefined}>{name}</Link>)}
       </nav>
       <div className="guest-account">
-        {access.memberId ? <a className="button secondary" href="/">Dashboard</a> : <>
-          <Link className="guest-sign-in" href={signInHref(returnTo)}>Sign in</Link>
-          <Link className="button primary" href={signInHref(returnTo, true)}>{access.inviteOnly ? 'Join the beta' : 'Join now'}</Link>
-        </>}
+        <Link className="guest-sign-in" href={signInHref(returnTo)}>Sign in</Link>
+        <Link className="button primary" href={signInHref(returnTo, true)}>{access.inviteOnly ? 'Join the beta' : 'Join now'}</Link>
       </div>
     </div></header>
     <main id="main-content" tabIndex={-1}>{children}</main>
     <footer className="guest-footer"><div className="guest-width">
-      <Link href={access.memberId ? '/?view=welcome' : '/'} className="brand-home-link" aria-label="Linkedup Pro home"><Brand /></Link>
+      <Link href="/" className="brand-home-link" aria-label="Linkedup Pro home"><Brand /></Link>
       <nav aria-label="Footer">{directories.map(({ name, href }) => <Link key={name} href={href}>{name}</Link>)}
         {access.demoMode && <Link href="/sign-in">Demo workspace</Link>}
       </nav>
@@ -36,9 +36,10 @@ export function PublicFrame({ access, section, returnTo = '/', children }: {
   </div>;
 }
 
-export function PublicCompanyMark({ id, name, hasLogo }: { id: number | null; name: string; hasLogo: boolean }) {
+export function PublicCompanyMark({ id, name, hasLogo, member = false }: { id: number | null; name: string; hasLogo: boolean; member?: boolean }) {
   return <span aria-hidden="true" className="guest-company-mark">
-    {id && hasLogo ? <img src={publicBrandPath(id, 'logo')} alt="" loading="lazy" /> : Array.from(name.trim())[0]?.toUpperCase() || <Building2 size={21} />}
+    {id && hasLogo ? <img src={member ? `/api/companies/${id}/media/logo` : publicBrandPath(id, 'logo')} alt="" loading="lazy" /> :
+      Array.from(name.trim())[0]?.toUpperCase() || <Building2 size={21} />}
   </span>;
 }
 
@@ -162,7 +163,7 @@ export async function Directory({ access, filters, jobs }: { access: PublicAcces
   </PublicFrame>;
 }
 
-export function ListingFacts({ job }: { job: PublicJob }) {
+export function ListingFacts({ job }: { job: Pick<PublicJob, 'location' | 'workMode' | 'employmentType'> }) {
   return <div className="guest-facts"><span><MapPin aria-hidden="true" size={17} />{job.location}</span>
     <span><BriefcaseBusiness aria-hidden="true" size={17} />{job.workMode} · {job.employmentType}</span></div>;
 }

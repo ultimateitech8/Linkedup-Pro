@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -10,7 +11,7 @@ import {
 import { AiDraftPanel } from './ai-draft';
 import { useApiResource } from './api-resource';
 import { Avatar, BrandAvatar, Dialog } from './components';
-import type { Action, Dashboard } from './data';
+import type { Action, Dashboard, Job } from './data';
 
 type ContentType = 'text' | 'photos' | 'document' | 'video' | 'poll' | 'job' | 'celebration';
 type Attachment = { id: number; file: File };
@@ -204,6 +205,7 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
   dashboard: Dashboard; draft?: string; jobId?: number; initial?: 'media' | 'poll' | 'collaborate';
   action: Action; close: () => void; error?: string;
 }) {
+  const router = useRouter();
   const [type, setType] = useState<ContentType>(jobId ? 'job' : initial === 'poll' ? 'poll' : initial === 'media' ? 'photos' : 'text');
   const [bodyText, setBodyText] = useState(draft ?? '');
   const [destination, setDestination] = useState('members');
@@ -249,6 +251,11 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
   }, [initial]);
 
   const jobs = dashboard.jobs.filter((job) => !job.closed);
+  const listedJob = jobs.find((job) => job.id === jobId);
+  const { snapshot: sharedJob } = useApiResource<Pick<Job, 'id' | 'title' | 'company' | 'closed'>>(jobId && !listedJob ? `jobs/${jobId}` : null);
+  const additionalJob = sharedJob && 'data' in sharedJob && !sharedJob.data.closed ? sharedJob.data : undefined;
+  const jobOptions = additionalJob ? [additionalJob, ...jobs] : jobs;
+  const initialJob = listedJob?.id ?? additionalJob?.id;
   const wantsFiles = type === 'photos' || type === 'document';
   const hasContent = Boolean(bodyText.trim() || link.trim() || uploads.length || (type !== 'text' && !wantsFiles));
   const hasDestination = destination !== 'group' || Boolean(selectedGroup);
@@ -483,7 +490,7 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
             <option value="">Choose a group</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select></label> : <div className="compose-group-empty">
             <p className="muted">Join a group before sharing a post only with that group.</p>
-            <button type="button" className="button secondary compact" onClick={() => { close(); window.location.hash='groups'; }}>Browse groups</button>
+            <button type="button" className="button secondary compact" onClick={() => { close(); router.push('/groups'); }}>Browse groups</button>
           </div>}
         </ComposerOption>}
         {emojiOpen && <div className="compose-emoji-picker" role="group" aria-label="Choose an emoji">
@@ -521,8 +528,8 @@ export function FeedComposer({ dashboard, draft, jobId, initial, action, close, 
           <label>YouTube link<input autoFocus name="video" type="url" required maxLength={2048} placeholder="https://…" /></label>
         </ComposerOption>}
         {type === 'job' && <ComposerOption title="Share a job" remove={() => chooseType('text')}>
-          <label>Open job<select autoFocus={!jobId} name="job" defaultValue={jobId ?? ''} required>
-            <option value="">Select a job</option>{jobs.map((job) => <option key={job.id} value={job.id}>{job.title} · {job.company}</option>)}
+          <label>Open job<select key={initialJob ?? 'no-preselection'} autoFocus={!jobId} name="job" defaultValue={initialJob ?? ''} required>
+            <option value="">Select a job</option>{jobOptions.map((job) => <option key={job.id} value={job.id}>{job.title} · {job.company}</option>)}
           </select></label>
         </ComposerOption>}
         {type === 'celebration' && <ComposerOption title="Celebration" remove={() => chooseType('text')}>

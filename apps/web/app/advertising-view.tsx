@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useState } from 'react';
 import { Megaphone, Pencil, Plus, RefreshCw } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
 import { Dialog, Empty } from './components';
@@ -9,8 +11,7 @@ import { AdCampaignForm } from './ad-form';
 import { FilterTabs } from './views';
 
 type AdRoute = { view: 'workspace' } | { view: 'create'; company?: number; post?: number; job?: number } | { view: 'campaign'; id: number };
-function readAdRoute(): AdRoute {
-  const fields = new URLSearchParams(window.location.hash.split('?')[1]);
+function readAdRoute(fields: Pick<URLSearchParams,'get'>): AdRoute {
   const id = (key: string) => {
     const value = Number(fields.get(key));
     return Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : undefined;
@@ -41,7 +42,7 @@ function AdError({ message, retry }: { message: string; retry: () => void }) {
 function CampaignCard({ campaign }: { campaign: AdCampaign }) {
   return <article className="card ad-campaign-card">
     <div className="ad-campaign-card-top"><span className="ad-meta">{campaign.companyName}</span><CampaignStatus status={campaign.status} /></div>
-    <h2><a href={campaignHref(campaign.id)}>{campaign.name}</a></h2>
+    <h2><Link href={campaignHref(campaign.id)}>{campaign.name}</Link></h2>
     <p className="ad-meta">{campaign.format} · {adObjectives[campaign.objective]}</p>
     <ImpressionBudget campaign={campaign} />
     <p className="ad-meta">{formatAdNumber(campaign.clicks)} {campaign.clicks === 1 ? 'click' : 'clicks'}{campaign.objective === 'lead' && ` · ${formatAdNumber(campaign.leadCount)} ${campaign.leadCount === 1 ? 'lead' : 'leads'}`}</p>
@@ -87,6 +88,7 @@ function CampaignLeads({ id }: { id: number }) {
 }
 
 function CampaignDetail({ id }: { id: number }) {
+  const router = useRouter();
   const [tab, setTab] = useState('Overview');
   const [editing, setEditing] = useState(false);
   const [confirmation, setConfirmation] = useState<'end' | 'discard' | null>(null);
@@ -102,7 +104,7 @@ function CampaignDetail({ id }: { id: number }) {
   };
 
   return <div className="ad-workspace">
-    <a className="text-link ad-back" href="#advertising">Back to campaigns</a>
+    <Link className="text-link ad-back" href="/advertising">Back to campaigns</Link>
     {!snapshot && <p className="muted" role="status">Loading the campaign…</p>}
     {snapshot && 'error' in snapshot && <AdError message={snapshot.error} retry={refresh} />}
     {campaign && <>
@@ -170,7 +172,7 @@ function CampaignDetail({ id }: { id: number }) {
           <button className="button secondary" onClick={() => setConfirmation(null)} disabled={busy}>Cancel</button>
           <button className="button primary" disabled={busy} onClick={async () => {
             if (confirmation === 'end') await action('end');
-            else if (await save(campaignPath(id), {}, 'DELETE')) window.location.hash = 'advertising';
+            else if (await save(campaignPath(id), {}, 'DELETE')) router.push('/advertising');
           }}>{confirmation === 'end' ? 'End campaign' : 'Discard draft'}</button>
         </div>
       </Dialog>}
@@ -179,18 +181,8 @@ function CampaignDetail({ id }: { id: number }) {
 }
 
 export function AdvertisingView() {
-  const [route, setRoute] = useState<AdRoute>();
-  useEffect(() => {
-    const change = () => {
-      if (window.location.hash.split('?')[0] === '#advertising') {
-        setRoute(readAdRoute());
-        window.scrollTo({ top: 0 });
-      }
-    };
-    change();
-    window.addEventListener('hashchange', change);
-    return () => window.removeEventListener('hashchange', change);
-  }, []);
+  const router = useRouter();
+  const route = readAdRoute(useSearchParams());
   const { snapshot, refresh } = useApiResource<AdWorkspace>(route && route.view !== 'campaign' ? 'advertising/workspace' : null);
   if (route?.view === 'campaign') return <CampaignDetail key={route.id} id={route.id} />;
   const workspace = snapshot && 'data' in snapshot ? snapshot.data : undefined;
@@ -201,11 +193,11 @@ export function AdvertisingView() {
     {!snapshot && <p className="muted" role="status">Loading campaigns…</p>}
     {snapshot && 'error' in snapshot && <AdError message={snapshot.error} retry={refresh} />}
     {workspace && (!workspace.companies.length ? <Empty title="Manage a company page to create campaigns">
-      <a className="text-link" href="#companies">Open Companies</a>
+      <Link className="text-link" href="/companies">Open Companies</Link>
     </Empty> : creating ? <AdCampaignForm key={`${route.company}:${route.post}:${route.job}`} companies={workspace.companies}
       initial={workspace.companies.some((company) => company.id === route.company) ? { companyId: route.company, postId: route.post, jobId: route.job } : undefined}
-      close={() => { window.location.hash = 'advertising'; }} saved={(id) => { window.location.hash = campaignHref(id); }} /> : <>
-      <div className="section-heading ad-list-heading"><h2>Company campaigns</h2><a className="button primary" href="#advertising?new=1"><Plus size={17} /> New campaign</a></div>
+      close={() => { router.push('/advertising'); }} saved={(id) => { router.push(campaignHref(id)); }} /> : <>
+      <div className="section-heading ad-list-heading"><h2>Company campaigns</h2><Link className="button primary" href="/advertising?new=1"><Plus size={17} /> New campaign</Link></div>
       {workspace.campaigns.length ? <div className="ad-campaign-grid">{workspace.campaigns.map((campaign) =>
         <CampaignCard key={campaign.id} campaign={campaign} />)}</div> :
         <Empty title="No campaigns yet">Create a draft to choose a creative, audience, and impression budget.</Empty>}

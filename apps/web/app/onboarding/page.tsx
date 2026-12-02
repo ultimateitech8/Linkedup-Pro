@@ -10,6 +10,6 @@ export default async function OnboardingPage({ searchParams }: { searchParams: P
   const [query, access] = await Promise.all([searchParams, publicAccess()]);
   const returnTo = safeReturn(single(query.next));
   if (!access.memberId) redirect(signInHref(returnTo));
-  if (access.onboardingStatus !== 'pending' && !(access.onboardingStatus === 'deferred' && query.resume === '1')) redirect(returnTo);
+  if (access.onboardingStatus !== 'pending' && !(access.onboardingStatus === 'deferred' && query.resume === '1')) redirect(returnTo === '/' ? '/feed' : returnTo);
   return <OnboardingScreen returnTo={returnTo} />;
 }

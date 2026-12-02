@@ -107,7 +107,7 @@ export class EventsController {
     const id = read(positiveId, value);
     const { event } = await viewEvent(member.id, id);
     response.setHeader('Content-Disposition', `attachment; filename="linkedup-event-${id}.ics"`);
-    const url = `${appOrigin}/#events?event=${id}`;
+    const url = `${appOrigin}/events/${id}`;
     return [
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Linkedup Pro//Events//EN', 'BEGIN:VEVENT',
       `UID:linkedup-event-${id}@${new URL(appOrigin).host}`, `DTSTAMP:${calendarTime(new Date())}`,

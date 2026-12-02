@@ -1165,6 +1165,83 @@ export async function migrate() {
         expires_at timestamptz NOT NULL
       );
       CREATE INDEX IF NOT EXISTS application_timeline ON application_events (application_id, id DESC);
+      ALTER TABLE connections ADD COLUMN IF NOT EXISTS requested_at timestamptz;
+      ALTER TABLE connections ALTER COLUMN requested_at SET DEFAULT now();
+      ALTER TABLE connections ADD COLUMN IF NOT EXISTS accepted_at timestamptz;
+      ALTER TABLE connections ADD COLUMN IF NOT EXISTS invitation_note text NOT NULL DEFAULT '';
+      ALTER TABLE connections ADD COLUMN IF NOT EXISTS ignored_at timestamptz;
+      CREATE INDEX IF NOT EXISTS connections_by_sender ON connections(sender,accepted,recipient);
+      CREATE INDEX IF NOT EXISTS connections_by_recipient ON connections(recipient,accepted,sender);
+      CREATE INDEX IF NOT EXISTS verified_projects_by_owner ON projects(owner_id,verified_at DESC,id DESC)
+        WHERE is_public AND verified_at IS NOT NULL;
+      ALTER TABLE profiles ADD COLUMN IF NOT EXISTS open_to_collaborate boolean NOT NULL DEFAULT false;
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS network_section text;
+      CREATE TABLE IF NOT EXISTS hidden_network_suggestions (
+        viewer_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        member_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        PRIMARY KEY (viewer_id,member_id),
+        CHECK (viewer_id<>member_id)
+      );
+      CREATE TABLE IF NOT EXISTS network_introductions (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        requester_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        target_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        introducer_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        note text NOT NULL,
+        status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined','withdrawn')),
+        thread_id integer REFERENCES inbox_threads(id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        CHECK (requester_id<>target_id AND requester_id<>introducer_id AND target_id<>introducer_id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS network_intro_pending ON network_introductions (requester_id,target_id, introducer_id) WHERE status='pending';
+      CREATE INDEX IF NOT EXISTS network_intro_received ON network_introductions (introducer_id,status,id DESC);
+      CREATE INDEX IF NOT EXISTS network_intro_sent ON network_introductions (requester_id,status,id DESC);
+      CREATE TABLE IF NOT EXISTS company_permissions (
+        company_id integer NOT NULL, user_id text NOT NULL,
+        permission text NOT NULL CHECK (permission IN ('content','hiring','analytics')),
+        PRIMARY KEY(company_id,user_id,permission),
+        FOREIGN KEY(company_id,user_id) REFERENCES company_members(company_id,user_id) ON DELETE CASCADE
+      );
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS benefits text NOT NULL DEFAULT '';
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS work_policy text NOT NULL DEFAULT '';
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS hiring_process text NOT NULL DEFAULT '';
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS employee_stories text NOT NULL DEFAULT '';
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS pinned_post_id integer REFERENCES posts(id) ON DELETE SET NULL;
+      CREATE TABLE IF NOT EXISTS company_life_photos (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        company_id integer NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
+        content bytea NOT NULL, mime text NOT NULL, alt text NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS company_life_photos_company ON company_life_photos(company_id,id);
+      CREATE TABLE IF NOT EXISTS company_projects (
+        company_id integer NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
+        project_id integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        job_id integer REFERENCES jobs(id) ON DELETE SET NULL,
+        approved boolean NOT NULL DEFAULT false,
+        PRIMARY KEY(company_id,project_id)
+      );
+      CREATE INDEX IF NOT EXISTS company_projects_job ON company_projects(job_id) WHERE approved;
+      CREATE TABLE IF NOT EXISTS company_interest (
+        company_id integer NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(company_id,user_id)
+      );
+      CREATE TABLE IF NOT EXISTS company_threads (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        company_id integer NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
+        member_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        topic text NOT NULL CHECK (topic IN ('Careers','Business')),
+        UNIQUE(company_id,member_id,topic)
+      );
+      CREATE TABLE IF NOT EXISTS company_messages (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        thread_id integer NOT NULL REFERENCES company_threads(id) ON DELETE CASCADE,
+        author_id text REFERENCES "user"(id) ON DELETE SET NULL,
+        as_company boolean NOT NULL,
+        body text NOT NULL CHECK (length(btrim(body)) BETWEEN 1 AND 2000),
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS company_messages_thread ON company_messages(thread_id,id DESC);
     `);
   } finally {
     try {

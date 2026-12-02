@@ -12,7 +12,7 @@ export const adBillingRequired = Boolean(process.env.STRIPE_AD_PACK_PRICE_ID?.tr
 export const adBillingEnabled = Boolean(stripe && adPriceId && (process.env.NODE_ENV!=='production' || liveMode));
 export const adBillingLive = process.env.NODE_ENV==='production' || liveMode;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const returnPath = (id: number) => `${appOrigin}/#advertising?campaign=${id}`;
+const returnPath = (id: number) => `${appOrigin}/advertising?campaign=${id}`;
 
 type Attempt = {
   id: string; campaign_id: number; price_id: string; quantity: number; amount: number; currency: string; live: boolean;

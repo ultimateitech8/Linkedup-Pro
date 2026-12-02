@@ -27,6 +27,6 @@ export type FeedAd = {
 export type AdLead = { id: string; name: string; email: string; message: string; consentedAt: string };
 
 export const campaignPath = (id: number) => 'advertising/campaigns/' + id;
-export const campaignHref = (id: number) => '#advertising?campaign=' + id;
+export const campaignHref = (id: number) => '/advertising?campaign=' + id;
 export const formatAdNumber = (value: number) => new Intl.NumberFormat().format(value);
 export const formatAdDate = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));

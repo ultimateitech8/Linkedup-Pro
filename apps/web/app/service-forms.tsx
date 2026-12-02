@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
 import { Dialog } from './components';
 import { quoteCurrencies, serviceCategories, serviceModes, serviceRequestHref, serviceWorkMode, type Offering, type Proposal, type Provider } from './service-data';
@@ -64,6 +65,7 @@ export function OfferingForm({ offering, close, saved }: { offering?: Offering; 
 export function NewServiceRequestForm({ provider, offering, kind, close }: {
   provider: Provider; offering?: Offering; kind: 'inquiry' | 'proposal'; close: () => void;
 }) {
+  const router = useRouter();
   const requestKey = useRef<string | undefined>(undefined);
   const { busy, error, save } = useApiMutation();
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -73,7 +75,7 @@ export function NewServiceRequestForm({ provider, offering, kind, close }: {
     const request = await save<{ id: number }>(`services/providers/${provider.id}/requests`, {
       ...Object.fromEntries(data), offeringId: offering?.id, kind, key: requestKey.current
     });
-    if (request) window.location.hash = serviceRequestHref(request.id);
+    if (request) router.push(serviceRequestHref(request.id));
   }
   return <Dialog title={kind === 'inquiry' ? 'Send a service inquiry' : 'Request a proposal'} close={close} error={error}>
     <form className="field-form" onSubmit={submit}>

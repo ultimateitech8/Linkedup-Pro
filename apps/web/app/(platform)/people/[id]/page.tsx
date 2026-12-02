@@ -1,15 +1,16 @@
 import type { Metadata } from 'next';
+import { requireWorkspace, workspaceDestination } from '../../../workspace-access';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import { BadgeCheck, MapPin } from 'lucide-react';
-import { Avatar } from '../../components';
-import { loadPublic, publicAccess } from '../../public-api';
-import { CopyPublicLink } from '../../public-actions';
-import { signInHref, type SearchParams } from '../../public-data';
-import { PublicEmpty, PublicFrame } from '../../public-directory';
-import { EntryList, ProfilePublications, RecommendationList } from '../../profile-entry-list';
-import { profilePicture, profileStatus, type ProfileArticle, type ProfileDetails, type ProfileEntry, type ProfileSkill, type Recommendation } from '../../profile-records-data';
+import { Avatar } from '../../../components';
+import { loadPublic, publicAccess } from '../../../public-api';
+import { CopyPublicLink } from '../../../public-actions';
+import { signInHref, type SearchParams } from '../../../public-data';
+import { PublicEmpty, PublicFrame } from '../../../public-directory';
+import { EntryList, ProfilePublications, RecommendationList } from '../../../profile-entry-list';
+import { profilePicture, profileStatus, type ProfileArticle, type ProfileDetails, type ProfileEntry, type ProfileSkill, type Recommendation } from '../../../profile-records-data';
 
 type PublicProfile = {
   id: string; name: string; headline: string; image: string | null; location: string | null;
@@ -35,6 +36,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function PublicProfilePage({ params, searchParams }: Props) {
   const [{ id }, query, access] = await Promise.all([params, searchParams, publicAccess()]);
+  if (access.memberId) await requireWorkspace(workspaceDestination(`/people/${id}`, query));
   const profile = await publicProfile(id);
   if (profile === null) notFound();
   if (!profile) return <PublicFrame access={access}><div className="guest-width guest-results">
@@ -47,7 +49,7 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
   const variant = translations.find((entry) => String(entry.id) === query.language);
   const headline = variant?.organization || profile.headline;
   const about = variant?.description || profile.about;
-  return <PublicFrame access={access} returnTo={path}>
+  return <PublicFrame access={access} section={own ? 'Profile' : undefined} returnTo={path}>
     <div className="guest-width guest-detail">
       {profile.hasBanner && <img className="guest-card guest-company-banner" alt="" src={profilePicture(profile.id, 'banner', true)} />}
       <section className="guest-card guest-detail-hero">
@@ -58,9 +60,9 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
         </div>
         {profile.location && <p className="guest-card-location"><MapPin size={17} aria-hidden="true" />{profile.location}</p>}
         <div className="guest-actions">
-          {own ? <a className="button primary" href="/#settings">Edit visibility</a> :
-            profile.connected ? <a className="button primary" href={`/#messages?person=${profile.id}`}>Message</a> :
-            access.memberId ? <a className="button primary" href={`/#network?person=${profile.id}`}>View in my network</a> :
+          {own ? <Link className="button primary" href="/settings">Edit visibility</Link> :
+            profile.connected ? <Link className="button primary" href={`/messages?person=${profile.id}`}>Message</Link> :
+            access.memberId ? <Link className="button primary" href={`/network?person=${profile.id}`}>View in my network</Link> :
             <Link className="button primary" href={signInHref(`${path}?intent=message`)}>Sign in to message</Link>}
           <CopyPublicLink path={path} />
         </div>

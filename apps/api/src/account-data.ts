@@ -13,7 +13,11 @@ export async function accountArchive(member: string) {
     projects: `SELECT to_jsonb(p) AS record FROM projects p WHERE p.owner_id=$1`,
     skillsEndorsements: `SELECT to_jsonb(item) AS record FROM profile_endorsements item WHERE subject_id=$1 OR endorser_id=$1`,
     recommendations: `SELECT to_jsonb(item) AS record FROM profile_recommendations item WHERE subject_id=$1 OR author_id=$1`,
-    connections: `SELECT to_jsonb(item) AS record FROM connections item WHERE item.sender=$1 OR item.recipient=$1`,
+    connections: `SELECT CASE WHEN item.recipient=$1 THEN to_jsonb(item) ELSE to_jsonb(item)-'ignored_at' END AS record
+      FROM connections item WHERE item.sender=$1 OR item.recipient=$1`,
+    memberFollows: `SELECT to_jsonb(item) AS record FROM member_followers item WHERE item.follower_id=$1 OR item.followed_id=$1`,
+    hiddenNetworkSuggestions: `SELECT to_jsonb(item) AS record FROM hidden_network_suggestions item WHERE item.viewer_id=$1`,
+    introductions: `SELECT to_jsonb(item) AS record FROM network_introductions item WHERE item.requester_id=$1 OR item.introducer_id=$1`,
     posts: `SELECT to_jsonb(p) AS record FROM posts p WHERE p.author_id=$1 ORDER BY p.id`,
     postFiles: `SELECT to_jsonb(f)-'content' AS record FROM feed_attachments f
       LEFT JOIN posts p ON p.id=f.post_id LEFT JOIN scheduled_feed_posts s ON s.id=f.scheduled_id WHERE p.author_id=$1 OR s.user_id=$1`,
@@ -34,6 +38,10 @@ export async function accountArchive(member: string) {
     notifications: `SELECT to_jsonb(item) AS record FROM notifications item WHERE user_id=$1 ORDER BY id`,
     groupMemberships: `SELECT to_jsonb(item) AS record FROM group_members item WHERE user_id=$1`,
     companyMemberships: `SELECT to_jsonb(item) AS record FROM company_members item WHERE user_id=$1`,
+    companyInterest: `SELECT to_jsonb(item) AS record FROM company_interest item WHERE user_id=$1`,
+    companyConversations: `SELECT to_jsonb(t)||jsonb_build_object('messages',COALESCE((SELECT jsonb_agg(
+      jsonb_build_object('body',m.body,'asCompany',m.as_company,'createdAt',m.created_at) ORDER BY m.id)
+      FROM company_messages m WHERE m.thread_id=t.id),'[]')) AS record FROM company_threads t WHERE t.member_id=$1`,
     eventRegistrations: `SELECT to_jsonb(item) AS record FROM event_attendees item WHERE user_id=$1`,
     articles: `SELECT to_jsonb(item)-'cover' AS record FROM publication_articles item WHERE author_id=$1`,
     newsletterSubscriptions: `SELECT to_jsonb(item) AS record FROM newsletter_subscriptions item WHERE user_id=$1`,

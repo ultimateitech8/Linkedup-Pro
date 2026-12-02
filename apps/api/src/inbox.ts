@@ -123,17 +123,18 @@ export async function directThread(member: string, peer: string, application?: n
   });
 }
 
-export async function createGroupThread(member: string, title: string, selected: string[]) {
+export async function createGroupThread(member: string, title: string, selected: string[], transaction?: PoolClient) {
   const peers = [...new Set(selected)].filter((id) => id !== member);
   if (peers.length < 2) throw new BadRequestException('Choose at least two connections.');
-  return inTransaction(async (client) => {
+  const create = async (client: PoolClient) => {
     const { rows: [result] } = await client.query<{ count: number }>(`
       SELECT count(*)::int AS count FROM unnest($2::text[]) AS peer(id) WHERE ${acceptedConnection('$1','peer.id')}`, [member,peers]);
     if (result.count !== peers.length) throw new ForbiddenException('Group chats can include your current connections.');
     const { rows: [thread] } = await client.query<{ id: number }>('INSERT INTO inbox_threads(title) VALUES($1) RETURNING id', [title]);
     await client.query('INSERT INTO inbox_members(thread_id,user_id) SELECT $1,unnest($2::text[])', [thread.id,[member,...peers]]);
     return thread;
-  });
+  };
+  return transaction ? create(transaction) : inTransaction(create);
 }
 
 const threadFields = `t.id,t.title,t.direct_first IS NULL AS "isGroup",t.request_status AS "requestStatus",

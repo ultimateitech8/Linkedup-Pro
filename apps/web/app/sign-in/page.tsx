@@ -11,7 +11,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
   const callback = query.auth === 'verify' || query.auth === 'reset';
   const returnTo = safeReturn(single(query.next));
   if (access.memberId && !callback) {
-    redirect(access.onboardingStatus === 'pending' ? onboardingHref(returnTo) : returnTo);
+    redirect(access.onboardingStatus === 'pending' ? onboardingHref(returnTo) : returnTo === '/' ? '/feed' : returnTo);
   }
   return <PublicAuth options={access} join={query.mode === 'join'} returnTo={returnTo} callback={callback}
     oauthError={query.oauth==='failed'} twoFactorPending={access.demoMode && query.challenge==='two-step'} />;

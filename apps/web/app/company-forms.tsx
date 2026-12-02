@@ -5,9 +5,7 @@ import { BrandAvatar, Dialog } from './components';
 import { api, companyImagePath } from './data';
 import { CoverPicker } from './publication-cover';
 import { appendCover } from './publications-data';
-import type { CompanyPage, Showcase } from './company-data';
-
-const sizes = ['1–10','11–50','51–200','201–500','501–1,000','1,001–5,000','5,001+'];
+import { companySizes, type CompanyPage, type Showcase } from './company-data';
 
 export function CompanyProfileForm({ company, close, done }: { company?: CompanyPage; close: () => void; done: (id: number) => void }) {
   const [logo, setLogo] = useState({ file: null as File | null, alt: company?.logoAlt ?? '', remove: false });
@@ -36,7 +34,7 @@ export function CompanyProfileForm({ company, close, done }: { company?: Company
       <label>Description<textarea name="description" defaultValue={company?.description} rows={3} maxLength={2400} required /></label>
       <div className="event-form-grid">
         <label>Industry<input name="industry" defaultValue={company?.industry} maxLength={80} required /></label>
-        <label>Company size<select name="size" defaultValue={company?.size ?? sizes[0]}>{sizes.map((size) => <option key={size}>{size}</option>)}</select></label>
+        <label>Company size<select name="size" defaultValue={company?.size ?? companySizes[0]}>{companySizes.map((size) => <option key={size}>{size}</option>)}</select></label>
       </div>
       <div className="event-form-grid">
         <label>Headquarters<input name="headquarters" defaultValue={company?.headquarters} maxLength={120} required /></label>

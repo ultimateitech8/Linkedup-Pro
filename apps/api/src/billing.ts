@@ -28,7 +28,7 @@ function managesSubscription(account: Account | undefined) {
 function returnUrl(scope: Scope, result: string) {
   const params = new URLSearchParams({ result });
   if (scope.companyId) params.set('company', String(scope.companyId));
-  return `${appOrigin}/#billing?${params}`;
+  return `${appOrigin}/billing?${params}`;
 }
 
 async function transaction<T>(operation: (client: PoolClient) => Promise<T>) {

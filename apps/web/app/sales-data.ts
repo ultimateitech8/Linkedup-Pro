@@ -21,8 +21,8 @@ export type SalesList = { id: number; name: string; leadIds: string[]; accountId
 export type SalesWorkspace = { leads: SavedSalesLead[]; accounts: SavedSalesAccount[]; lists: SalesList[] };
 export type SalesSearchResult<T> = { results: T[]; next: number | null };
 
-export const companyHref = (id: number) => '#companies?company=' + id;
+export const companyHref = (id: number) => '/companies/' + id;
 export const leadPath = (id: string) => 'sales/leads/' + encodeURIComponent(id);
 export const accountPath = (id: number) => 'sales/accounts/' + id;
-export const salesListHref = (id?: number) => '#sales?tab=lists' + (id ? '&list=' + id : '');
+export const salesListHref = (id?: number) => '/sales?tab=lists' + (id ? '&list=' + id : '');
 export const salesDate = (date: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date));

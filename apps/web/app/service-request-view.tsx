@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, ClipboardList, MessageCircle, Send, Star } from 'lucide-react';
 import { Avatar, Empty } from './components';
@@ -33,13 +34,13 @@ export function ServiceRequests({ initial, revision }: { initial: 'Received' | '
     <FilterTabs values={['Sent', 'Received']} current={side} change={(value) => setSide(value as typeof side)} />
     {!snapshot && <p className="muted" role="status">Loading service requests…</p>}
     {snapshot && 'error' in snapshot && <ServiceLoadError message={snapshot.error} refresh={refresh} />}
-    {entries && (entries.length > 0 ? <div className="service-request-list">{entries.map((item) => <a className="card service-request-row"
+    {entries && (entries.length > 0 ? <div className="service-request-list">{entries.map((item) => <Link className="card service-request-row"
       key={item.id} href={serviceRequestHref(item.id)}>
       <Avatar person={{ name: item.otherName, image: item.otherImage }} size={40} />
       <span><strong>{item.title}</strong><small>{item.otherName} · {item.kind === 'inquiry' ? 'Inquiry' : 'Proposal request'}</small></span>
       <span className="service-request-meta"><RequestStatus value={item.status} /><small>{ago(item.updatedAt)}</small></span>
-    </a>)}</div> : <Empty title={side === 'Sent' ? 'No requests sent yet' : 'No requests received yet'}>
-      {side === 'Sent' && <a className="text-link" href="#services">Browse services</a>}
+    </Link>)}</div> : <Empty title={side === 'Sent' ? 'No requests sent yet' : 'No requests received yet'}>
+      {side === 'Sent' && <Link className="text-link" href="/services">Browse services</Link>}
     </Empty>)}
   </>;
 }
@@ -95,7 +96,7 @@ export function ViewServiceRequest({ id, revision }: { id: number; revision?: nu
   }
 
   return <div className="services">
-    <a className="text-link" href={`#services?tab=requests${provider ? '&side=received' : ''}`}>Back to service requests</a>
+    <Link className="text-link" href={`/services?tab=requests${provider ? '&side=received' : ''}`}>Back to service requests</Link>
     {!snapshot && <p className="muted" role="status">Loading request…</p>}
     {snapshot && 'error' in snapshot && <ServiceLoadError message={snapshot.error} refresh={refresh} />}
     {request && <>
@@ -116,7 +117,7 @@ export function ViewServiceRequest({ id, revision }: { id: number; revision?: nu
             </div>
             <p className="service-copy">{request.brief}</p>
             {request.budget && <p><strong>Budget</strong> {request.budget}</p>}
-            <a className="text-link" href={serviceProviderHref(request.providerId)}>View service page</a>
+            <Link className="text-link" href={serviceProviderHref(request.providerId)}>View service page</Link>
           </section>
           {(open || quote) && <section className="card content-card service-detail-card">
             <h2>Proposal</h2>

@@ -1,5 +1,7 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Award, Bookmark, BookOpen, BriefcaseBusiness, Check, CirclePlay, Clock3, Code2, GraduationCap, ListChecks, MessageCircle, Pencil, Plus, Printer, Route } from 'lucide-react';
 import { Empty } from './components';
@@ -14,10 +16,7 @@ type LearningRoute = { type: 'course'; id: number } | { type: 'certificate'; id:
 type CatalogPanel = 'course' | 'path' | null;
 const categoryIcons = { Technical: Code2, Business: BriefcaseBusiness, 'Soft skills': MessageCircle, 'Certification prep': Award };
 
-function readRoute(): LearningRoute {
-  const [section, query] = window.location.hash.split('?');
-  if (section !== '#learning') return null;
-  const fields = new URLSearchParams(query);
+function readRoute(fields: Pick<URLSearchParams,'get'>): LearningRoute {
   const certificate = fields.get('certificate');
   if (certificate) return { type: 'certificate', id: certificate };
   const course = Number(fields.get('course'));
@@ -54,14 +53,14 @@ function CourseCard({ course, recommended }: { course: Course; recommended?: boo
   return <article className="card learning-course-card">
     <div className="learning-card-heading"><CategoryMark category={course.category} /><span>{course.category}</span>
       {course.saved && <Bookmark size={17} className="learning-saved-mark" fill="currentColor" aria-label="Saved course" />}</div>
-    <h3><a href={courseHref(course.id)}>{course.title}</a></h3>
+    <h3><Link href={courseHref(course.id)}>{course.title}</Link></h3>
     <p className="muted">{course.description}</p>
     <p className="learning-card-meta"><span>{course.level}</span><span><Clock3 size={15} /> {course.minutes} min</span></p>
     {recommended && <span className="status violet">Matches your profile skills</span>}
     {course.premiumOnly && <span className="status violet">Premium course</span>}
     {course.enrolled && <Progress total={course.lessonCount} completed={course.completedLessons?.length ?? 0} />}
     {!course.publishedAt && <span className="status violet">Draft</span>}
-    {course.certificateId && <a className="text-link" href={certificateHref(course.certificateId)}>View certificate</a>}
+    {course.certificateId && <Link className="text-link" href={certificateHref(course.certificateId)}>View certificate</Link>}
   </article>;
 }
 
@@ -72,7 +71,7 @@ function PathCard({ path }: { path: LearningPath }) {
     <p className="muted">{path.description}</p>
     <Progress label="Learning path progress" total={path.courses.length} completed={path.courses.filter((course) => course.completed).length} />
     <ol className="learning-path-list">
-      {path.courses.map((course) => <li key={course.id}><a href={courseHref(course.id)}>{course.title}</a>
+      {path.courses.map((course) => <li key={course.id}><Link href={courseHref(course.id)}>{course.title}</Link>
         {course.completed && <span className="status green"><Check size={14} /> Completed</span>}</li>)}
     </ol>
   </article>;
@@ -210,7 +209,7 @@ function ViewCourse({ id }: { id: number }) {
   const draft = course && !course.publishedAt;
 
   return <div className="learning">
-    <a className="text-link learning-back" href="#learning">Back to Learning</a>
+    <Link className="text-link learning-back" href="/learning">Back to Learning</Link>
     {!snapshot && <p className="muted" role="status">Loading course…</p>}
     {snapshot?.error && <div className="card content-card learning-state"><p role="alert">{snapshot.error}</p><button className="button secondary" onClick={refresh}>Try again</button></div>}
     {course && <>
@@ -233,7 +232,7 @@ function ViewCourse({ id }: { id: number }) {
               onClick={() => void submit('bookmark', { active: !course.saved })}>
               <Bookmark size={17} fill={course.saved ? 'currentColor' : 'none'} /> {course.saved ? 'Saved course' : 'Save course'}
             </button>
-            {course.certificateId && <a className="button primary" href={certificateHref(course.certificateId)}><Award size={17} /> View certificate</a>}
+            {course.certificateId && <Link className="button primary" href={certificateHref(course.certificateId)}><Award size={17} /> View certificate</Link>}
           </>}
         </div>
         {confirmPublish && draft && <div className="learning-exercise">
@@ -292,7 +291,7 @@ function ViewCertificate({ id }: { id: string }) {
   }
 
   return <div className="learning">
-    <a className="text-link learning-back learning-no-print" href={certificate ? courseHref(certificate.courseId) : '#learning'}>{certificate ? 'Back to course' : 'Back to Learning'}</a>
+    <Link className="text-link learning-back learning-no-print" href={certificate ? courseHref(certificate.courseId) : '/learning'}>{certificate ? 'Back to course' : 'Back to Learning'}</Link>
     {!snapshot && <p className="muted" role="status">Loading certificate…</p>}
     {snapshot?.error && <div className="card content-card learning-state"><p role="alert">{snapshot.error}</p><button className="button secondary" onClick={() => setRevision(revision + 1)}>Try again</button></div>}
     {certificate && <>
@@ -323,25 +322,15 @@ export function ProfileCertificates({ profileId, close }: { profileId: string; c
   return <section className={close ? 'member-projects learning-profile-certificates' : 'card content-card learning-profile-certificates'}>
     {close ? <h3>Course certificates</h3> : <h2>Course certificates</h2>}
     <ul>{entries.map((certificate) => <li key={certificate.id}><Award size={20} />
-      <div><a href={certificateHref(certificate.id)} onClick={close}>{certificate.title}</a>
+      <div><Link href={certificateHref(certificate.id)} onClick={close}>{certificate.title}</Link>
         <small>Linkedup Pro Learning · {issueDate(certificate.completedAt)}</small></div>
     </li>)}</ul>
   </section>;
 }
 
 export function LearningView({ member }: { member: Me }) {
-  const [route, setRoute] = useState<LearningRoute | undefined>();
+  const route = readRoute(useSearchParams());
   const [tab, setTab] = useState('Explore');
-  useEffect(() => {
-    const change = () => {
-      setRoute(readRoute());
-      if (window.location.hash.startsWith('#learning')) window.scrollTo({ top: 0 });
-    };
-    change();
-    window.addEventListener('hashchange', change);
-    return () => window.removeEventListener('hashchange', change);
-  }, []);
-  if (route === undefined) return <p className="muted" role="status">Loading Learning…</p>;
   if (route?.type === 'course') return <ViewCourse key={route.id} id={route.id} />;
   if (route?.type === 'certificate') return <ViewCertificate key={route.id} id={route.id} />;
   return <LearningCatalog member={member} tab={tab} setTab={setTab} />;

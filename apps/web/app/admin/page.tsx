@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -64,7 +65,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   if (access.verification==='setup') return <AccessCard title="Set up two-step verification">
     <p className="muted">Create an authenticator setup in Settings to open the staff portal.</p>
     {access.demoSetupPassword && <p className="muted">Demo password <code>{access.demoSetupPassword}</code></p>}
-    <div className="button-row"><a className="button primary" href="/#settings">Open account settings</a>
+    <div className="button-row"><Link className="button primary" href="/settings">Open account settings</Link>
       <AdminSessionAction label="Sign out" /></div>
   </AccessCard>;
   if (access.verification==='verify') return <AccessCard title="Verify this sign-in">

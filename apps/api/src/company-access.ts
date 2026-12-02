@@ -7,5 +7,11 @@ export function managesCompany(company: string, member: string) {
 }
 
 export function managesJob(member: string) {
-  return `((j.company_id IS NULL AND j.owner_id=${member}) OR ${managesCompany('j.company_id', member)})`;
+  return `((j.company_id IS NULL AND j.owner_id=${member}) OR ${companyCapability('j.company_id', member, 'hiring')})`;
+}
+
+export function companyCapability(company: string, member: string, permission: 'content' | 'hiring' | 'analytics') {
+  return `(${managesCompany(company,member)} OR EXISTS(SELECT 1 FROM company_permissions permission
+    JOIN company_members employee USING(company_id,user_id) WHERE permission.company_id=${company} AND permission.user_id=${member}
+      AND permission.permission='${permission}' AND employee.role='employee'))`;
 }

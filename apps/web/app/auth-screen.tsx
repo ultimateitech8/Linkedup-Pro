@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { Brand } from './components';
 import { api, RequestError, type AccessOptions, type LoginProvider } from './data';
 
@@ -49,6 +50,29 @@ function callback(kind: AuthLink['kind'], returnTo: string) {
   return url.href;
 }
 
+function PasswordField({ label, name = 'password', autoComplete, minLength }: {
+  label: string; name?: 'password' | 'confirmation'; autoComplete: 'current-password' | 'new-password'; minLength?: number;
+}) {
+  const id = useId();
+  const [visible, setVisible] = useState(false);
+  const target = name === 'confirmation' ? 'password confirmation' : 'password';
+  const toggleLabel = `${visible ? 'Hide' : 'Show'} ${target}`;
+  const Icon = visible ? EyeOff : Eye;
+  return <div className="auth-password-field">
+    <div className="auth-password-label">
+      <label htmlFor={id}>{label}</label>
+      {minLength && <small id={`${id}-hint`}>At least {minLength} characters</small>}
+    </div>
+    <div className="auth-password-input">
+      <input id={id} name={name} type={visible ? 'text' : 'password'} minLength={minLength} maxLength={128}
+        autoComplete={autoComplete} aria-describedby={minLength ? `${id}-hint` : undefined}
+        autoCapitalize="none" spellCheck={false} required />
+      <button type="button" className="icon-btn auth-password-toggle" aria-label={toggleLabel}
+        aria-controls={id} title={toggleLabel} onClick={() => setVisible(!visible)}><Icon size={19} aria-hidden="true" /></button>
+    </div>
+  </div>;
+}
+
 export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo, oauthError, admin, twoFactorPending }: {
   options: AccessOptions; link: AuthLink | null;
   loginDemo: () => Promise<{ twoFactorRedirect?: boolean }>; signedIn: () => void; join: boolean; returnTo: string; oauthError?: boolean;
@@ -62,7 +86,6 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
   const [registration, setRegistration] = useState<PendingRegistration | null>(null);
   const [resendWait, setResendWait] = useState(0);
   const [verifyError, setVerifyError] = useState(link?.kind === 'verify' && link.error);
-  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [backup, setBackup] = useState(false);
   const [status, setStatus] = useState(
@@ -104,7 +127,6 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
     setError('');
     setStatus(message);
     setMode(next);
-    setShowPassword(false);
     setVerifyError(false);
     const url = new URL(window.location.href);
     if (next === 'verify') {
@@ -212,7 +234,7 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
     <h1>{mode === 'verify' && verifyError ? 'Verification link expired or invalid' : screen.title}</h1>
     {mode === 'signUp' && <p className="auth-step">Account · Step 1 of 3</p>}
     {mode === 'signIn' && admin && <p className="muted">Sign in to Administration with your Linkedup Pro password.</p>}
-    {mode === 'signIn' && returnTo.startsWith('/#games') && <p className="muted">Sign in to play today’s puzzle.</p>}
+    {mode === 'signIn' && /^\/games(?:\?|$)/.test(returnTo) && <p className="muted">Sign in to play today’s puzzle.</p>}
     {mode === 'signUp' && options.inviteOnly && <p className="muted">Use the email address that received the beta invitation.</p>}
     {mode === 'verify' && verifyError && <p className="muted">Request a new verification link to continue.</p>}
     {fixedVerificationAddress && <p className="auth-verification-address">Verification email for <strong>{email}</strong></p>}
@@ -222,14 +244,9 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
       {mode !== 'reset' && mode !== 'secondFactor' && !fixedVerificationAddress && <label>{mode === 'editEmail' ? 'New email address' : 'Email'}
         <input name="email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} />
       </label>}
-      {needsPassword && <label>{mode === 'reset' ? 'New password' : 'Password'}
-        {mode !== 'signIn' && <small>At least 12 characters</small>}
-        <input name="password" type={mode === 'signUp' && showPassword ? 'text' : 'password'} minLength={mode === 'signIn' ? undefined : 12}
-          maxLength={128} autoComplete={mode === 'signIn' ? 'current-password' : 'new-password'} required />
-      </label>}
-      {mode === 'signUp' && <button type="button" className="text-link auth-password-toggle" aria-pressed={showPassword}
-        onClick={() => setShowPassword(!showPassword)}>Show password</button>}
-      {mode === 'reset' && <label>Confirm new password<input name="confirmation" type="password" autoComplete="new-password" required maxLength={128} /></label>}
+      {needsPassword && <PasswordField label={mode === 'reset' ? 'New password' : 'Password'}
+        minLength={mode === 'signIn' ? undefined : 12} autoComplete={mode === 'signIn' ? 'current-password' : 'new-password'} />}
+      {mode === 'reset' && <PasswordField label="Confirm new password" name="confirmation" autoComplete="new-password" />}
       {mode === 'secondFactor' && <label>{backup ? 'Backup code' : 'Authenticator code'}<input name="code" key={String(backup)}
         autoComplete="one-time-code" inputMode={backup ? 'text' : 'numeric'} pattern={backup ? undefined : '[0-9]{6}'} maxLength={32} required /></label>}
       {error && <p className="form-error" role="alert">{error}</p>}

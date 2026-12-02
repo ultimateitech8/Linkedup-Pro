@@ -7,13 +7,15 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { currentUser, MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { aiConfigured } from './ai-provider.js';
-import { managesCompany, managesJob } from './company-access.js';
+import { companyCapability, managesJob } from './company-access.js';
+import { companyProjectFields, companyProjectTables, visibleCompanyProject } from './company-workspace.js';
 import { appOrigin, auth, db, demoEmail, demoMode, demoPassword, emailEnabled, inviteOnly, isLearningInstructor, isModerator, isPlatformAdmin, loginProviders } from './database.js';
-import { jobFields, jobVisibility } from './jobs-query.js';
+import { jobFields, jobVisibility, similarJobs } from './jobs-query.js';
 import { listedSkills } from './job-skills.js';
 import { applicationAnswers, applicationStages, jobListingInput, matchingJobAlerts, moveApplication } from './hiring.js';
 import { inboxFile } from './inbox.js';
 import { loadModeration, reportPost, reviewPost } from './moderation.js';
+import { eligibleMember, paired } from './network.js';
 import { platformStaff } from './platform-admin.js';
 import { listDashboardPosts, postAccess } from './posts.js';
 import { publicProfileSections } from './profile-details.js';
@@ -72,7 +74,7 @@ export class PlatformController {
       db.query(
         `SELECT ${publicPerson}, COALESCE(p.about,'') AS about, COALESCE(p.skills,'{}') AS skills,
           EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=u.id) AS following,
-          CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 THEN 'received' ELSE 'none' END AS connection
+          CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 AND c.ignored_at IS NULL THEN 'received' ELSE 'none' END AS connection
          FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id
          LEFT JOIN connections c ON (c.sender=$1 AND c.recipient=u.id) OR (c.recipient=$1 AND c.sender=u.id)
          WHERE u.id<>$1 ORDER BY u.name LIMIT 120`, [user.id]
@@ -97,7 +99,7 @@ export class PlatformController {
       db.query(
         `SELECT id,message,category,seen,created_at AS "createdAt",publication_article_id AS "articleId",company_id AS "companyId",
           service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId",
-          post_collaborator_id AS "collaborationId",
+          post_collaborator_id AS "collaborationId",network_section AS "networkSection",
           (SELECT status FROM post_collaborators collaboration WHERE collaboration.id=notifications.post_collaborator_id) AS "collaborationStatus"
          FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 30`, [user.id]
       ),
@@ -250,7 +252,7 @@ export class PlatformController {
     const user = await requireUser(request);
     const { rows: [profile] } = await db.query(`SELECT ${publicPerson},COALESCE(p.about,'') AS about,COALESCE(p.skills,'{}') AS skills,
       EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=u.id) AS following,
-      CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 THEN 'received' ELSE 'none' END AS connection
+      CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 AND c.ignored_at IS NULL THEN 'received' ELSE 'none' END AS connection
       FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id
       LEFT JOIN connections c ON (c.sender=$1 AND c.recipient=u.id) OR (c.sender=u.id AND c.recipient=$1)
       WHERE u.id=$2 AND ($3 OR u."emailVerified")`, [user.id, read(personId, id), !emailEnabled]);
@@ -272,7 +274,7 @@ export class PlatformController {
   async deletePost(@Req() request: Request, @Param('id') id: string) {
     const user = await requireUser(request);
     const result = await db.query(`DELETE FROM posts post WHERE id=$1
-      AND ((post.company_id IS NULL AND post.author_id=$2) OR ${managesCompany('post.company_id', '$2')})`, [read(positiveId,id), user.id]);
+      AND ((post.company_id IS NULL AND post.author_id=$2) OR ${companyCapability('post.company_id','$2','content')})`, [read(positiveId,id), user.id]);
     if (!result.rowCount) throw new NotFoundException();
     return { ok: true };
   }
@@ -364,23 +366,36 @@ export class PlatformController {
     const user = await requireUser(request);
     const recipient = read(personId, id);
     if (recipient === user.id) throw new BadRequestException();
-    const { action } = read(z.object({ action: z.enum(['request', 'accept', 'remove']) }), body);
-    if (action === 'remove') {
-      await db.query('DELETE FROM connections WHERE (sender=$1 AND recipient=$2) OR (sender=$2 AND recipient=$1)', [user.id, recipient]);
+    const { action, note } = read(z.object({ action: z.enum(['request','accept','remove','ignore','withdraw']), note: optionalText(300) }), body);
+    if (action === 'request') {
+      const result = await db.query(`WITH changed AS (
+        INSERT INTO connections(sender,recipient,invitation_note)
+        SELECT $1,u.id,$4 FROM "user" u WHERE u.id=$2 AND ${eligibleMember('u')}
+        ON CONFLICT (LEAST(sender,recipient),GREATEST(sender,recipient)) DO UPDATE
+          SET sender=EXCLUDED.sender,recipient=EXCLUDED.recipient,requested_at=now(),invitation_note=EXCLUDED.invitation_note,ignored_at=NULL
+          WHERE NOT connections.accepted AND connections.ignored_at IS NOT NULL AND connections.recipient=EXCLUDED.sender
+        RETURNING recipient
+      ) INSERT INTO notifications(user_id,message,category,network_section)
+        SELECT recipient,$3,'Network','received' FROM changed`,
+      [user.id,recipient,`${user.name} sent you a connection request.`,note]);
+      if (result.rowCount) notifyMember(recipient);
     } else if (action === 'accept') {
-      await db.query(
-        `WITH changed AS (UPDATE connections SET accepted=true WHERE sender=$2 AND recipient=$1 AND NOT accepted RETURNING sender)
-         INSERT INTO notifications(user_id,message,category) SELECT sender,$3,'Network' FROM changed`,
-        [user.id, recipient, `${user.name} accepted your connection request.`]
-      );
+      const result = await db.query(`WITH changed AS (
+        UPDATE connections c SET accepted=true,accepted_at=now(),ignored_at=NULL
+        FROM "user" u WHERE sender=$2 AND recipient=$1 AND NOT accepted AND ignored_at IS NULL
+        AND u.id=c.sender AND ${eligibleMember('u')} RETURNING c.sender
+      ) INSERT INTO notifications(user_id,message,category,network_section)
+        SELECT sender,$3,'Network','connections' FROM changed`,
+      [user.id,recipient,`${user.name} accepted your connection request.`]);
+      if (result.rowCount) notifyMember(recipient);
+    } else if (action === 'ignore') {
+      await db.query('UPDATE connections SET ignored_at=now() WHERE sender=$2 AND recipient=$1 AND NOT accepted AND ignored_at IS NULL', [user.id,recipient]);
+    } else if (action === 'withdraw') {
+      const changed = await db.query('DELETE FROM connections WHERE sender=$1 AND recipient=$2 AND NOT accepted', [user.id,recipient]);
+      if (changed.rowCount) notifyMember(recipient);
     } else {
-      await db.query(
-        `WITH changed AS (
-           INSERT INTO connections(sender,recipient) SELECT $1,id FROM "user" WHERE id=$2
-           ON CONFLICT DO NOTHING RETURNING recipient
-         ) INSERT INTO notifications(user_id,message,category) SELECT recipient,$3,'Network' FROM changed`,
-        [user.id, recipient, `${user.name} sent you a connection request.`]
-      );
+      const changed = await db.query(`DELETE FROM connections c WHERE ${paired('$1','$2')}`, [user.id,recipient]);
+      if (changed.rowCount) notifyMember(recipient);
     }
     return { ok: true };
   }
@@ -447,7 +462,7 @@ export class PlatformController {
           required_skills,publicly_listed,screening_questions,apply_url,experience_level,salary_min,salary_currency)
         SELECT $1,$2,COALESCE(company.name,$3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
         FROM (VALUES (1)) AS job_row(value) LEFT JOIN professional_companies company ON company.id=$10
-        WHERE $10 IS NULL OR ${managesCompany('$10', '$1')} RETURNING *
+        WHERE $10 IS NULL OR ${companyCapability('$10','$1','hiring')} RETURNING *
       ), notices AS (
         INSERT INTO notifications(user_id,message,category,job_id) ${matchingJobAlerts} RETURNING user_id
       ) SELECT id,ARRAY(SELECT DISTINCT user_id FROM notices) AS recipients FROM published`,
@@ -455,7 +470,7 @@ export class PlatformController {
         fields.description,fields.responseDate,fields.companyId ?? null,fields.requiredSkills,fields.publiclyListed,
         fields.screeningQuestions,fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null]
     );
-    if (!result.rowCount) throw new ForbiddenException('Company admin access is required to post this job.');
+    if (!result.rowCount) throw new ForbiddenException('Company hiring access is required to post this job.');
     result.rows[0].recipients.forEach(notifyMember);
     return { ok: true, id: result.rows[0].id };
   }
@@ -463,11 +478,19 @@ export class PlatformController {
   @Get('jobs/:id')
   async jobDetails(@Req() request: Request, @Param('id') id: string) {
     const user = await requireUser(request);
+    const jobId = read(positiveId, id);
     const job = (await db.query(
-      `SELECT ${jobFields} FROM jobs j WHERE j.id=$2 AND (${jobVisibility})`, [user.id, read(positiveId, id)]
+      `SELECT ${jobFields}, (c.logo IS NOT NULL) AS "hasLogo",
+        EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.user_id=$1) AS applied
+        FROM jobs j LEFT JOIN professional_companies c ON c.id=j.company_id WHERE j.id=$2 AND (${jobVisibility})`, [user.id, jobId]
     )).rows[0];
     if (!job) throw new NotFoundException('This job is unavailable.');
-    return job;
+    const [suggestions, projects] = job.hiddenByModeration ? [[], {rows:[]}] : await Promise.all([
+      similarJobs(jobId,false), db.query(`SELECT ${companyProjectFields} ${companyProjectTables}
+        JOIN jobs listing ON listing.id=link.job_id AND listing.company_id=link.company_id
+        WHERE link.job_id=$1 AND ${visibleCompanyProject} ORDER BY p.id DESC LIMIT 6`,[jobId])
+    ]);
+    return { ...job, similarJobs: suggestions, teamProjects: projects.rows };
   }
 
   @Patch('jobs/:id/skills')
@@ -537,7 +560,7 @@ export class PlatformController {
         [inserted.rows[0].id, resume.filename, resume.content]);
       await client.query("INSERT INTO application_events(application_id,status) VALUES ($1,'Submitted')", [inserted.rows[0].id]);
       if (job.company_id) await client.query(`INSERT INTO notifications(user_id,message,category)
-        SELECT user_id,$2,'Jobs' FROM company_members WHERE company_id=$1 AND role='admin'`,
+        SELECT m.user_id,$2,'Jobs' FROM company_members m WHERE m.company_id=$1 AND ${companyCapability('$1','m.user_id','hiring')}`,
       [job.company_id,`${user.name} applied for ${job.title}.`]);
       else await client.query("INSERT INTO notifications(user_id,message,category) VALUES($1,$2,'Jobs')",
         [job.owner_id,`${user.name} applied for ${job.title}.`]);

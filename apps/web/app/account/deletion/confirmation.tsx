@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useApiMutation, useApiResource } from '../../api-resource';
 import { Brand } from '../../components';
@@ -23,6 +24,6 @@ export function DeleteConfirmation() {
         if (await mutation.save('account/deletion/confirm',{ token })) window.location.replace('/');
       }}>Permanently delete my account</button>
     </> : <a className="button primary full" href={signInHref('/account/deletion#'+token)}>Sign in to confirm</a>)}
-    <a className="text-link" href="/#settings">Return to settings</a>
+    <Link className="text-link" href="/settings">Return to settings</Link>
   </section></main>;
 }

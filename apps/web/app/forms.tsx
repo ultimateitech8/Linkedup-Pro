@@ -1,14 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Bookmark, CalendarDays, MapPin, MessageCircle } from 'lucide-react';
-import { Avatar, Company, Dialog, PersonAction, ProjectItem } from './components';
+import { MapPin, MessageCircle } from 'lucide-react';
+import { Avatar, Dialog, PersonAction, ProjectItem } from './components';
 import { useApiResource } from './api-resource';
 import { sendAnalyticsEvent } from './analytics-events';
-import { fitHref, splitSkills } from './ai-data';
+import { splitSkills } from './ai-data';
 import { InlineAiDraft } from './ai-draft';
-import { api, day, type Action, type Dashboard, type Job, type Person, type Project } from './data';
-import { applicationData, JobApplicationFields } from './job-application-fields';
+import { api, type Action, type Dashboard, type Job, type Person, type Project } from './data';
 import { JobListingFields } from './job-listing-fields';
 import { ProfileCertificates } from './learning-view';
 import { ProfileService } from './services-view';
@@ -18,28 +17,26 @@ import { ReportAction } from './platform-report';
 import type { Modal } from './views';
 
 const titles = { profile: 'Edit profile', project: 'Add a project', newJob: 'Post a job', editJob: 'Edit listing',
-  job: 'Job details', apply: 'Apply for this job', report: 'Report post', person: 'Member profile', demo: 'Switch demo account' };
+  report: 'Report post', person: 'Member profile', demo: 'Switch demo account' };
 const forms = {
   profile: { path: 'profile', method: 'PATCH', done: 'Profile updated', submit: 'Save profile' },
   project: { path: 'projects', method: 'POST', done: 'Project added', submit: 'Add project' },
   newJob: { path: 'jobs', method: 'POST', done: 'Job published', submit: 'Publish job' }
 } as const;
 
-export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, goMessages, applications, error }: {
-  modal: Modal; dashboard: Dashboard; action: Action; close: () => void; show: (next: Modal) => void;
-  switchDemo: (value: string) => Promise<void>; goMessages: (id: string) => void; applications: () => void; error?: string;
+export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMessages, error }: {
+  modal: Exclude<Modal, { kind: 'job' }>; dashboard: Dashboard; action: Action; close: () => void;
+  switchDemo: (value: string) => Promise<void>; goMessages: (id: string) => void; error?: string;
 }) {
   const [busy, setBusy] = useState(false);
+  const [following, setFollowing] = useState(modal.kind === 'person' && Boolean(modal.network?.following));
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectError, setProjectError] = useState(false);
-  const [fileError, setFileError] = useState('');
   const [loadedJob, setLoadedJob] = useState<Job | null>(null);
   const [jobError, setJobError] = useState('');
-  const [skillsEditing, setSkillsEditing] = useState(false);
-  const [listingVisibility, setListingVisibility] = useState<boolean>();
   const formRef = useRef<HTMLFormElement>(null);
   const me = dashboard.me;
-  const jobId = modal.kind === 'job' || modal.kind === 'apply' || modal.kind === 'editJob' ? modal.id : null;
+  const jobId = modal.kind === 'editJob' ? modal.id : null;
   const dashboardJob = dashboard.jobs.find((item) => item.id === jobId);
   const job = dashboardJob ?? (loadedJob?.id === jobId ? loadedJob : null);
   const dashboardPerson = modal.kind === 'person' ? dashboard.people.find((item) => item.id === modal.id) : undefined;
@@ -83,7 +80,7 @@ export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || fileError) return;
+    if (busy) return;
     setBusy(true);
     const form = new FormData(event.currentTarget);
     const fields: Record<string, unknown> = Object.fromEntries(form);
@@ -96,9 +93,6 @@ export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, 
       fields.publiclyListed = form.has('publiclyListed');
       if (modal.kind === 'newJob' && modal.company) fields.companyId = modal.company.id;
       if (modal.kind === 'editJob' && await action(`jobs/${modal.id}/listing`, fields, 'Listing updated', 'PATCH')) close();
-    }
-    if (modal.kind === 'apply' && job) {
-      if (await action(`jobs/${job.id}/apply`, applicationData(form, job.screeningQuestions), 'Application submitted')) { close(); applications(); }
     }
     if (modal.kind === 'report' && await action(`posts/${modal.id}/report`, fields, 'Report submitted')) close();
     if (modal.kind in forms) {
@@ -125,13 +119,29 @@ export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, 
   if (modal.kind === 'person' && person) return <Dialog title={titles.person} close={close} error={error}>
     <div className="member-summary"><Avatar person={person} size={65} /><div><h3>{person.name}</h3><p>{person.headline}</p>
       {person.location && <small><MapPin size={15} /> {person.location}</small>}</div></div>
+    {modal.network && modal.network.suggestionReasons.length > 0 && <ul className="network-reasons" aria-label="Why suggested">
+      {modal.network.suggestionReasons.map((reason) => <li key={reason}>{reason}</li>)}
+    </ul>}
     {person.about && <p className="body-copy">{person.about}</p>}
     <div className="button-row"><PersonAction person={person} action={async (...args) => {
-      const ok = await action(...args);
+      const submit = person.connection === 'none' ? modal.network?.requestConnection ?? action : action;
+      const ok = await submit(...args);
       if (ok && !dashboardPerson) refreshMember();
       return ok;
     }} />
-      <button className="button primary" onClick={() => goMessages(person.id)}><MessageCircle size={17} /> {person.connection === 'connected' ? 'Message' : 'InMail'}</button></div>
+      <button className="button primary" onClick={() => goMessages(person.id)}><MessageCircle size={17} /> {person.connection === 'connected' ? 'Message' : 'InMail'}</button>
+      {modal.network && <button className="button secondary" type="button" disabled={busy} onClick={async () => {
+        const follow = modal.network?.follow;
+        if (!follow) return;
+        setBusy(true);
+        try { if (await follow(!following)) setFollowing(!following); }
+        finally { setBusy(false); }
+      }}>{following ? 'Unfollow' : 'Follow'}</button>}
+      {modal.network?.requestIntro && person.connection === 'none' && <button className="button secondary" type="button" onClick={() => {
+        close();
+        modal.network?.requestIntro?.();
+      }}>Request intro</button>}
+    </div>
     <ProfileRecords key={person.id} id={person.id} viewer={me.id} action={action} connected={person.connection === 'connected'} close={close} />
     {projectError && <p className="muted">Projects couldn’t be loaded.</p>}
     {projects.length > 0 && <div className="member-projects"><h3>Projects</h3>{projects.map((project) => <ProjectItem key={project.id} project={project} />)}</div>}
@@ -139,73 +149,11 @@ export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, 
     <ProfileService memberId={person.id} close={close} />
     <ReportAction label="Report member" path={`reports/member/${encodeURIComponent(person.id)}`} nested />
   </Dialog>;
-  if (jobId && !job) return <Dialog title={titles[modal.kind]} close={close} error={jobError || error}>
+  if (jobId && !job) return <Dialog title={titles.editJob} close={close} error={jobError || error}>
     {!jobError && <p className="muted" role="status">Loading job…</p>}
   </Dialog>;
-  if (modal.kind === 'job' && job) {
-    const applied = dashboard.applications.some((item) => item.jobId === job.id);
-    return <Dialog title={titles.job} close={close} error={error}>
-      <JobSummary job={job} close={close} />
-      {job.hiddenByModeration && <p className="form-error">This listing has been hidden by moderation.</p>}
-      <p className="body-copy">{job.description}</p>
-      <section className="job-skills-section">
-        <div className="section-heading"><h3>Required skills</h3>{job.canManage && !skillsEditing &&
-          <button className="text-link" onClick={() => setSkillsEditing(true)}>Edit listed skills</button>}</div>
-        {skillsEditing ? <form className="field-form job-skills-form" onSubmit={async (event) => {
-          event.preventDefault();
-          if (busy) return;
-          const requiredSkills = splitSkills(new FormData(event.currentTarget).get('skills'));
-          setBusy(true);
-          if (await action(`jobs/${job.id}/skills`, { requiredSkills }, 'Required skills saved', 'PATCH')) {
-            if (!dashboardJob) setLoadedJob(await api<Job>(`jobs/${job.id}`).catch(() => ({ ...job, requiredSkills })));
-            setSkillsEditing(false);
-          }
-          setBusy(false);
-        }}>
-          <label>Skills list <small>Up to 16, comma separated</small><input name="skills" defaultValue={job.requiredSkills.join(', ')} maxLength={830} /></label>
-          <div className="ai-action-row"><button className="button secondary compact" type="button" onClick={() => setSkillsEditing(false)}>Cancel</button>
-            <button className="button primary compact" disabled={busy}>Save listed skills</button></div>
-        </form> : job.requiredSkills.length ? <div className="skill-list">{job.requiredSkills.map((skill) => <span className="status violet" key={skill}>{skill}</span>)}</div> :
-          <p className="muted">No required skills listed.</p>}
-        {!job.canManage && <a className="text-link" href={fitHref(job.id)} onClick={close}>Compare with your skills</a>}
-      </section>
-      {job.responseDate && !job.applyUrl && <div className="detail-callout"><CalendarDays size={20} /><div><strong>Expected response by {day(job.responseDate)}</strong>
-        <small>Updates from the hiring team will appear in your application timeline.</small></div></div>}
-      {job.canManage && !job.closed && <section className="job-skills-section">
-        <h3>Public visibility</h3>
-        <label className="guest-check"><input type="checkbox" checked={listingVisibility ?? job.publiclyListed} disabled={busy} onChange={async (event) => {
-          const publiclyListed = event.target.checked;
-          setListingVisibility(publiclyListed);
-          setBusy(true);
-          if (await action(`jobs/${job.id}/visibility`, { publiclyListed }, 'Job visibility updated', 'PATCH') && !dashboardJob) {
-            setLoadedJob({ ...job, publiclyListed });
-          }
-          setListingVisibility(undefined);
-          setBusy(false);
-        }} /> List this job on the public Jobs page</label>
-      </section>}
-      {job.publiclyListed && !job.closed && <a className="text-link" href={`/jobs/${job.id}`}>View public listing</a>}
-      {!job.canManage && !job.closed && <ReportAction label="Report listing" path={`reports/job/${job.id}`} nested />}
-      <div className="dialog-footer">
-        {!job.closed && <button className="button secondary" onClick={() => show({ kind: 'create', jobId: job.id })}>Share job</button>}
-        {!job.closed && job.canManage && <button className="button secondary" onClick={() => show({ kind: 'editJob', id: job.id })}>Edit listing</button>}
-        {job.companyId && !job.canManage && !job.closed && <button className="button secondary" onClick={() => action('job-alerts',
-          { companyId: job.companyId }, 'Company job alert created')}>Alert me about company jobs</button>}
-        <button className="button secondary" onClick={async () => {
-          const next = !job.saved;
-          if (await action(`jobs/${job.id}/save`, { active: next }, next ? 'Job saved' : 'Job removed from saved') && !dashboardJob) {
-            setLoadedJob({ ...job, saved: next });
-          }
-        }}
-          disabled={job.closed && !job.saved}><Bookmark size={17} fill={job.saved ? 'currentColor' : 'none'} /> {job.saved ? 'Saved' : 'Save job'}</button>
-        {applied ? <button className="button primary" onClick={() => { close(); applications(); }}>View application</button> :
-          !job.closed && !job.canManage && (job.applyUrl
-            ? <a className="button primary" href={job.applyUrl} target="_blank" rel="noreferrer">Apply on employer website</a>
-            : <button className="button primary" onClick={() => show({ kind: 'apply', id: job.id })}>Apply now</button>)}
-      </div>
-    </Dialog>;
-  }
-  const label = modal.kind === 'editJob' ? 'Save listing' : modal.kind === 'apply' ? 'Submit application' : modal.kind === 'report' ? 'Submit report' :
+  if (job && (!job.canManage || job.closed)) return <Dialog title={titles.editJob} close={close} error="This listing is unavailable for editing.">{null}</Dialog>;
+  const label = modal.kind === 'editJob' ? 'Save listing' : modal.kind === 'report' ? 'Submit report' :
     modal.kind in forms ? forms[modal.kind as keyof typeof forms].submit : '';
   return <Dialog title={titles[modal.kind]} close={close} error={error}>
     <form className="field-form" ref={formRef} onSubmit={submit}>
@@ -235,23 +183,12 @@ export function WorkDialog({ modal, dashboard, action, close, show, switchDemo, 
           ['title','Role'],['workMode','Work arrangement'],['employmentType','Type'],['requiredSkills','Skills'],['description','Responsibilities and notes']
         ])} apply={(value) => applyDraft('description', value)} />}
       </>}
-      {modal.kind === 'apply' && job && <>
-        <JobSummary job={job} />
-        <JobApplicationFields questions={job.screeningQuestions} projects={dashboard.projects} fileError={fileError} setFileError={setFileError} />
-      </>}
       {modal.kind === 'report' && <label>Reason<select autoFocus name="reason" defaultValue="" required>
         <option value="" disabled>Select a reason</option>
         {['Spam', 'Harassment', 'Fraud or impersonation', 'Inappropriate content', 'Other'].map((reason) => <option key={reason}>{reason}</option>)}
       </select></label>}
       {label && <div className="dialog-footer"><button type="button" className="button secondary" onClick={close}>Cancel</button>
-        <button className="button primary" disabled={busy || Boolean(fileError)}>{busy ? 'Saving…' : label}</button></div>}
+        <button className="button primary" disabled={busy}>{busy ? 'Saving…' : label}</button></div>}
     </form>
   </Dialog>;
-}
-
-function JobSummary({ job, close }: { job: Job; close?: () => void }) {
-  return <><div className="job-title job-summary"><Company job={job} size="large" /><div><h3>{job.title}</h3>
-    {job.companyId && close ? <a className="text-link" href={`#companies?company=${job.companyId}`} onClick={close}>{job.company}</a> : <p>{job.company}</p>}</div></div>
-    <div className="job-tags"><span><MapPin size={15} /> {job.location}</span><span>{job.workMode}</span><span>{job.employmentType}</span>{job.experienceLevel && <span>{job.experienceLevel}</span>}</div>
-    <div className="detail-pay">{job.salary}</div></>;
 }

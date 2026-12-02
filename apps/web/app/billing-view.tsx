@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useState } from 'react';
 import { ArrowUpRight, Building2, CreditCard, ExternalLink, Gem, ReceiptText, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
 import { FilterTabs } from './views';
@@ -44,7 +46,7 @@ function href(companyId?: number, tab?: Location['tab']) {
   const query = new URLSearchParams();
   if (companyId) query.set('company', String(companyId));
   if (tab) query.set('tab', tab);
-  return query.size ? `#billing?${query}` : '#billing';
+  return query.size ? `/billing?${query}` : '/billing';
 }
 
 function ComparePlans({ billing, plansHref }: { billing: Billing; plansHref: string }) {
@@ -60,7 +62,7 @@ function ComparePlans({ billing, plansHref }: { billing: Billing; plansHref: str
       <tbody>{billing.comparison.rows.map((row) => <tr key={row.id}>
         <th scope="row">{row.name}</th><td>{row.free}</td><td>{billing.comparison.values[plan.id]?.[row.id]}</td>
       </tr>)}</tbody></table>
-    <a className="text-link" href={plansHref}>View plans and prices</a>
+    <Link className="text-link" href={plansHref}>View plans and prices</Link>
   </section>;
 }
 
@@ -90,6 +92,7 @@ function InvoiceHistory({ path, hasCustomer }: { path: string; hasCustomer: bool
 }
 
 function BillingAccount({ location }: { location: Location }) {
+  const router = useRouter();
   const [interval, setInterval] = useState<Interval>('month');
   const query = location.companyId ? `?companyId=${location.companyId}` : '';
   const { snapshot, refresh } = useApiResource<Billing>('billing' + query, undefined, location.result === 'checkout' || location.result === 'portal');
@@ -109,7 +112,7 @@ function BillingAccount({ location }: { location: Location }) {
   if (!billing) return <section className="card content-card">
     <p role="alert" className="dialog-error">{'error' in snapshot && snapshot.error}</p>
     <div className="button-row"><button className="button secondary" onClick={refresh}>Try again</button>
-      {location.companyId && <a className="button secondary" href="#billing">Personal billing</a>}</div>
+      {location.companyId && <Link className="button secondary" href="/billing">Personal billing</Link>}</div>
   </section>;
 
   const company = billing.companies.find((item) => item.id === location.companyId);
@@ -124,12 +127,12 @@ function BillingAccount({ location }: { location: Location }) {
     <div className="billing-toolbar">
       {billing.companies.length > 0 && <label className="billing-scope"><Building2 size={17} aria-hidden="true" />
         <span>Billing account</span><select value={location.companyId ?? ''} disabled={busy}
-          onChange={(event) => { window.location.hash = href(Number(event.target.value) || undefined, location.tab); }}>
+          onChange={(event) => { router.push(href(Number(event.target.value) || undefined, location.tab)); }}>
           <option value="">Personal billing</option>
           {billing.companies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>}
       <FilterTabs values={['Plans', 'Compare', 'Invoices']} current={location.tab === 'invoices' ? 'Invoices' : location.tab === 'compare' ? 'Compare' : 'Plans'} change={(tab) => {
-        if (!busy) window.location.hash = href(location.companyId, tab === 'Invoices' ? 'invoices' : tab === 'Compare' ? 'compare' : undefined);
+        if (!busy) router.push(href(location.companyId, tab === 'Invoices' ? 'invoices' : tab === 'Compare' ? 'compare' : undefined));
       }} />
     </div>
     {billing.mode === 'test' && <p className="billing-notice" role="status">Stripe test mode is active. Test checkouts use simulated payments.</p>}
@@ -169,7 +172,7 @@ function BillingAccount({ location }: { location: Location }) {
             onClick={() => void redirect('checkout', { plan: pendingPlan.id, interval: checkout.interval })}>Resume checkout</button>}
           <button className="button secondary" disabled={busy} onClick={async () => {
             const result = await save('billing/checkout/cancel', { ...scope, checkoutId: checkout.id });
-            if (result) window.location.hash = href(location.companyId, location.tab);
+            if (result) router.push(href(location.companyId, location.tab));
             refresh();
           }}>Cancel checkout</button>
         </div>
@@ -211,24 +214,14 @@ function BillingAccount({ location }: { location: Location }) {
 }
 
 export function BillingView() {
-  const [location, setLocation] = useState<Location | null>(null);
-  useEffect(() => {
-    const update = () => {
-      const hash = window.location.hash;
-      if (hash.split('?')[0] !== '#billing') return;
-      const params = new URLSearchParams(hash.split('?')[1]);
-      const id = Number(params.get('company'));
-      const tab = params.get('tab');
-      setLocation({
-        companyId: Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined,
-        tab: tab === 'invoices' || tab === 'compare' ? tab : undefined,
-        result: params.get('result') ?? undefined
-      });
-    };
-    update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
+  const params = useSearchParams();
+  const id = Number(params.get('company'));
+  const tab = params.get('tab');
+  const location: Location = {
+    companyId: Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined,
+    tab: tab === 'invoices' || tab === 'compare' ? tab : undefined,
+    result: params.get('result') ?? undefined
+  };
 
   return <div className="billing-workspace">
     <header className="billing-banner">

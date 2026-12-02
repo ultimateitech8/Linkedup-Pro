@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useState, type FormEvent } from 'react';
 import { BriefcaseBusiness, Search, Sparkles } from 'lucide-react';
 import { Empty, JobListItem } from './components';
 import { useApiMutation, useApiResource } from './api-resource';
@@ -24,8 +26,8 @@ function Writing({ enabled, refresh }: { enabled: boolean; refresh: () => void }
   </section>;
 }
 
-function NaturalJobSearch({ enabled, openJob, action, refresh }: {
-  enabled: boolean; openJob: (id: number) => void; action: Action; refresh: () => void;
+function NaturalJobSearch({ enabled, action, refresh }: {
+  enabled: boolean; action: Action; refresh: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<AiJobResults>();
@@ -58,7 +60,7 @@ function NaturalJobSearch({ enabled, openJob, action, refresh }: {
         {(filters.length ? filters : ['Any open role']).map((filter, index) => <span className="status violet" key={`${filter}:${index}`}>{filter}</span>)}
       </div></div>
       {result.jobs.length ? <div className="jobs-grid">{result.jobs.map((job) =>
-        <JobListItem key={job.id} job={job} showJob={() => openJob(job.id)} save={async () => {
+        <JobListItem key={job.id} job={job} save={async () => {
           const next = !job.saved;
           if (await action(`jobs/${job.id}/save`, { active: next }, next ? 'Job saved' : 'Job removed from saved')) {
             setResult((previous) => previous && { ...previous, jobs: previous.jobs.map((item) => item.id === job.id ? { ...item, saved: next } : item) });
@@ -105,7 +107,7 @@ function JobFit({ jobs, selected, select, enabled, openJob, refresh }: {
           <SkillList label="Skills to check" skills={comparison.missingFromProfile} />
         </div>
       </>}
-      {comparison.profileSkills.length === 0 && <p className="muted"><a className="text-link" href="#profile">Add skills to your profile</a> to improve this comparison.</p>}
+      {comparison.profileSkills.length === 0 && <p className="muted"><Link className="text-link" href="/profile">Add skills to your profile</Link> to improve this comparison.</p>}
       {enabled && <>
         <p className="ai-note">Generating preparation advice sends the listing and your profile skills to OpenAI.</p>
         <div className="ai-action-row"><button className="button primary" disabled={busy}
@@ -123,26 +125,15 @@ function JobFit({ jobs, selected, select, enabled, openJob, refresh }: {
 }
 
 export function AiView({ dashboard, openJob, action }: { dashboard: Dashboard; openJob: (id: number) => void; action: Action }) {
-  const [tab, setTab] = useState<Tool>('writing');
-  const [selected, setSelected] = useState<number>();
+  const router = useRouter();
+  const params = useSearchParams();
+  const tab = (Object.keys(tools) as Tool[]).find((tool) => tool === params.get('tab')) ?? 'writing';
+  const id = Number(params.get('job'));
+  const selected = Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined;
   const { snapshot, refresh } = useApiResource<AiStatus>('ai/status');
   const status = snapshot && 'data' in snapshot ? snapshot.data : null;
   const configured = status?.available ?? dashboard.me.aiAvailable;
   const enabled = configured && (status?.remaining ?? 1) > 0;
-
-  useEffect(() => {
-    const update = () => {
-      if (window.location.hash.split('?')[0] !== '#ai') return;
-      const params = new URLSearchParams(window.location.hash.split('?')[1]);
-      const next = (Object.keys(tools) as Tool[]).find((tool) => tool === params.get('tab')) ?? 'writing';
-      setTab(next);
-      const id = Number(params.get('job'));
-      setSelected(Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined);
-    };
-    update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
 
   return <div className="ai-workspace">
     <header className="ai-banner"><div><h1>AI Assistant</h1><p>Draft professional content, explore jobs, and plan your next career step.</p></div>
@@ -150,18 +141,18 @@ export function AiView({ dashboard, openJob, action }: { dashboard: Dashboard; o
     <div className="ai-tool-row">
       <FilterTabs values={Object.values(tools)} current={tools[tab]} change={(label) => {
         const next = (Object.keys(tools) as Tool[]).find((tool) => tools[tool] === label) ?? 'writing';
-        window.location.hash = next === 'writing' ? 'ai' : `ai?tab=${next}`;
+        router.push(next === 'writing' ? '/ai' : `/ai?tab=${next}`);
       }} />
       {status?.available && <p className="ai-note"><span role="status">{status.remaining} of {status.dailyLimit} requests left today</span>
-        {status.planId === 'free' && <> · <a className="text-link" href={comparePlansHref}>Compare AI limits</a></>}</p>}
+        {status.planId === 'free' && <> · <Link className="text-link" href={comparePlansHref}>Compare AI limits</Link></>}</p>}
     </div>
-    {!configured && <p className="card ai-availability">AI generation becomes available after OpenAI is configured. <a className="text-link" href="#ai?tab=fit">Compare job skills</a></p>}
+    {!configured && <p className="card ai-availability">AI generation becomes available after OpenAI is configured. <Link className="text-link" href="/ai?tab=fit">Compare job skills</Link></p>}
     {snapshot && 'error' in snapshot && <div className="card ai-availability"><p role="alert">{snapshot.error}</p>
       <button className="text-link" onClick={refresh}>Check availability again</button></div>}
     {tab === 'writing' && <Writing enabled={enabled} refresh={refresh} />}
-    {tab === 'search' && <NaturalJobSearch enabled={enabled} openJob={openJob} action={action} refresh={refresh} />}
+    {tab === 'search' && <NaturalJobSearch enabled={enabled} action={action} refresh={refresh} />}
     {tab === 'fit' && <JobFit key={selected ?? 'none'} jobs={dashboard.jobs} selected={selected} select={(id) => {
-      window.location.hash = id ? fitHref(id) : 'ai?tab=fit';
+      router.push(id ? fitHref(id) : '/ai?tab=fit', { scroll: false });
     }}
       enabled={enabled} openJob={openJob} refresh={refresh} />}
     {tab === 'career' && <section className="card content-card ai-work-card"><h2>Career coaching</h2>

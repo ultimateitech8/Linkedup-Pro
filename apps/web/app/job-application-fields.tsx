@@ -39,8 +39,12 @@ export function JobApplicationFields({ questions, projects, setFileError, fileEr
           {fileError || 'Up to 5 MB. Only you and the employer can download the file.'}</p>
       </> : <input type="url" aria-label="Résumé link" name="resumeUrl" placeholder="https://…" maxLength={2048} />}
     </fieldset>
-    <label>Share a project <small>Optional</small><select name="projectId"><option value="">Select a project</option>
-      {projects.map((item) => <option key={item.id} value={item.id}>{item.title}{item.verifiedAt ? ' · Confirmed' : ''}</option>)}
-    </select></label>
+    <fieldset className="job-application-project">
+      <legend>Share a project <small>Optional</small></legend>
+      <p className="field-hint">Include a project that shows your contribution to relevant work.</p>
+      <select name="projectId" aria-label="Project to share"><option value="">Select a project</option>
+        {projects.map((item) => <option key={item.id} value={item.id}>{item.title}{item.verifiedAt ? ' · Confirmed' : ''}</option>)}
+      </select>
+    </fieldset>
   </>;
 }

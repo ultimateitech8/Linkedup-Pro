@@ -1,5 +1,7 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import {
   BadgeCheck, Bell, Bookmark, BriefcaseBusiness, Building2, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronRight, Download, Ellipsis, ExternalLink,
@@ -11,7 +13,7 @@ import { serviceRequestHref } from './service-data';
 import { usePostImpression } from './analytics-events';
 import { useApiResource } from './api-resource';
 import { FeedContent, FeedPostMedia, FeedText } from './feed-content';
-import { signInHref } from './public-data';
+import { jobPageHref, signInHref, type JobPageSource } from './public-data';
 
 export const workspaceLinks = [
   { id: 'home', label: 'Home feed', Icon: House },
@@ -53,8 +55,10 @@ export function Avatar({ person, size = 40 }: { person: Pick<Person, 'name' | 'i
   </span>;
 }
 
-export function ProfilePreview({ person, children, action, initiallyFollowing, disabled = false, className = '' }: {
-  person: Person; children: ReactNode; action?: Action; initiallyFollowing?: boolean; disabled?: boolean; className?: string;
+export function ProfilePreview({ person, children, action, onFollow, initiallyFollowing, disabled = false, className = '' }: {
+  person: Pick<Person, 'id' | 'name' | 'image' | 'headline' | 'location' | 'connection' | 'following'> & Partial<Pick<Person, 'about' | 'skills'>>;
+  children: ReactNode; action?: Action; onFollow?: (active: boolean) => Promise<boolean>; initiallyFollowing?: boolean;
+  disabled?: boolean; className?: string;
 }) {
   const [following, setFollowing] = useState(initiallyFollowing ?? person.following ?? false);
   const [followBusy, setFollowBusy] = useState(false);
@@ -74,14 +78,15 @@ export function ProfilePreview({ person, children, action, initiallyFollowing, d
         {person.location && <span className="profile-preview-location"><MapPin size={15} /> {person.location}</span>}
         <span>{person.connection === 'connected' ? '1st-degree connection' : 'Professional profile'}</span>
       </span>
-      {action && <button type="button" className="profile-preview-follow" aria-pressed={following} disabled={followBusy}
+      {(action || onFollow) && <button type="button" className="profile-preview-follow" aria-pressed={following} disabled={followBusy}
         onClick={async (event) => {
           event.preventDefault(); event.stopPropagation();
           if (followBusy) return;
           const next = !following;
           setFollowBusy(true);
           try {
-            if (await action(`members/${person.id}/follow`,{ active: next })) setFollowing(next);
+            const saved = onFollow ? await onFollow(next) : await action?.(`members/${person.id}/follow`,{ active: next });
+            if (saved) setFollowing(next);
           } finally { setFollowBusy(false); }
         }}>{following ? <><Check size={17} /> Following</> : <><UserRoundPlus size={18} /> Follow</>}</button>}
     </span>}
@@ -192,6 +197,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
   post: Post; dashboard: Dashboard; action: Action; showPerson: (id: string) => void;
   showReport: (id: number) => void; hideDiscussion?: (id: number) => void; showContext?: boolean; trackAnalytics?: boolean; openJob?: (id: number) => void;
 }) {
+  const router = useRouter();
   const [comments, setComments] = useState(false);
   const [body, setBody] = useState('');
   const [commentMedia, setCommentMedia] = useState<File>();
@@ -281,7 +287,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
     requestAnimationFrame(() => { field?.focus(); field?.setSelectionRange(start+emoji.length,start+emoji.length); });
   }
   function postUrl() {
-    return new URL(signInHref('/#home?post=' + post.id), window.location.origin).href;
+    return new URL(signInHref('/feed?post=' + post.id), window.location.origin).href;
   }
   async function copyPostLink() {
     const url = postUrl();
@@ -390,7 +396,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
         <ProfilePreview person={post.author} action={action} initiallyFollowing={post.followingAuthor}
           disabled={Boolean(post.company)} className="post-profile-preview">
           <button className="post-person" onClick={() => {
-            if (post.company) window.location.hash = `companies?company=${post.company.id}`;
+            if (post.company) router.push(`/companies/${post.company.id}`);
             else showPerson(post.author.id);
           }}>
             <span className="post-collaboration-avatars">
@@ -422,7 +428,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
           }}><Bookmark size={16} fill={post.saved ? 'currentColor' : 'none'} /> {post.saved ? 'Unsave post' : 'Save post'}</button>
           <button onClick={async (event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
-            const url = new URL(signInHref('/#home?post=' + post.id), window.location.origin).href;
+            const url = new URL(signInHref('/feed?post=' + post.id), window.location.origin).href;
             try { await navigator.clipboard.writeText(url); setCopyStatus('Post link copied.'); setCopyFallback(''); }
             catch { setCopyStatus('Select the post link to copy it.'); setCopyFallback(url); }
           }}><Link2 size={16} /> Copy post link</button>
@@ -431,7 +437,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
           }}><Pencil size={16} /> Edit post</button>}
           {companyId && post.canManageCompany && <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
-            window.location.hash = `advertising?new=1&company=${companyId}&post=${post.id}`;
+            router.push(`/advertising?new=1&company=${companyId}&post=${post.id}`);
           }}><Megaphone size={16} /> Promote update</button>}
           {!canDelete && <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
@@ -454,8 +460,8 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
         </div>
       </details>
     </header>
-    {showContext && post.groupId && <a className="text-link post-group" href={`#groups?group=${post.groupId}`}>{post.groupName}</a>}
-    {showContext && post.eventId && <a className="text-link post-group" href={`#events?event=${post.eventId}`}>{post.eventTitle}</a>}
+    {showContext && post.groupId && <Link className="text-link post-group" href={`/groups/${post.groupId}`}>{post.groupName}</Link>}
+    {showContext && post.eventId && <Link className="text-link post-group" href={`/events/${post.eventId}`}>{post.eventTitle}</Link>}
     {post.topic && <h3 className="post-topic">{post.topic}</h3>}
     <FeedContent post={post} action={action} openJob={openJob} showPerson={showPerson} />
     {post.image && <img className="post-image" src={post.image} alt="Sunlit shared studio with wooden desks and plants" />}
@@ -709,9 +715,9 @@ function HomeDiscovery() {
       {!snapshot && <div className="discovery-loading" role="status"><span /><span /></div>}
       {snapshot && 'error' in snapshot && <p className="discovery-state">Trending topics unavailable.</p>}
       {data && !data.trending.length && <p className="discovery-state">No professional hashtags are trending yet.</p>}
-      {data?.trending.map((topic) => <a className="trending-topic" key={topic.hashtag}
-        href={`#home?q=${encodeURIComponent(topic.hashtag)}`}><strong>{topic.hashtag}</strong>
-        <span>{topic.category} · {topic.posts} {topic.posts===1 ? 'post' : 'posts'}</span></a>)}
+      {data?.trending.map((topic) => <Link className="trending-topic" key={topic.hashtag}
+        href={`/feed?q=${encodeURIComponent(topic.hashtag)}`}><strong>{topic.hashtag}</strong>
+        <span>{topic.category} · {topic.posts} {topic.posts===1 ? 'post' : 'posts'}</span></Link>)}
     </section>
     <section className="card discovery-card daily-challenges-card">
       <div className="discovery-heading"><span className="side-heading-icon green-icon"><Gamepad2 size={17} /></span><h2>Daily Challenges</h2></div>
@@ -721,10 +727,10 @@ function HomeDiscovery() {
       {snapshot && 'error' in snapshot && <div className="discovery-state"><p>Daily challenges unavailable.</p>
         <button type="button" className="text-link" onClick={refresh}>Try again</button></div>}
       {data && !data.challenges.length && <p className="discovery-state">No challenge is scheduled today.</p>}
-      {data?.challenges.map((challenge) => <a className="daily-challenge" key={challenge.id} href={`#games?game=${challenge.id}`}>
+      {data?.challenges.map((challenge) => <Link className="daily-challenge" key={challenge.id} href={`/games?game=${challenge.id}`}>
         <span><strong>{challenge.title}</strong><small>{challenge.category}</small></span>
         <span className={`challenge-status ${challenge.status}`}>{challenge.status==='solved' ? 'Done' : challenge.status==='failed' ? 'Finished' : 'Play'}</span>
-      </a>)}
+      </Link>)}
     </section>
     {selectedNews && <Dialog title="LinkedUp News" close={() => { setSelectedNews(undefined); setNewsDetail(undefined); }} className="news-detail-dialog"
       error={newsDetailError}><article className="news-detail">
@@ -741,10 +747,25 @@ function HomeDiscovery() {
 export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
   dashboard: Dashboard; go: (view: View) => void; showJob: (job: Job) => void; showPerson: (id: string) => void; action: Action;
 }) {
+  const aside = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const column = aside.current;
+    if (!column) return;
+    const observer = new ResizeObserver(() => {
+      column.style.setProperty('--home-aside-height', `${column.getBoundingClientRect().height}px`);
+    });
+    observer.observe(column, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, []);
+
   const suggestions = dashboard.people.filter((item) => item.connection !== 'connected').slice(0, 2);
   const jobs = dashboard.jobs.filter((job) => !job.closed && !job.canManage).slice(0, 2);
   const verified = dashboard.projects.filter((project) => project.verifiedAt).length;
-  return <aside className="home-aside" aria-label="Profile and recommendations">
+  return <aside ref={aside} className="home-aside" aria-label="Profile and recommendations" onFocusCapture={(event) => {
+    const column = event.currentTarget;
+    const offset = event.target.getBoundingClientRect().top - column.getBoundingClientRect().top;
+    column.style.setProperty('--home-aside-focus-offset', `${offset}px`);
+  }}>
     <section className="card profile-mini">
       <div className="profile-pattern"><span /><span /><span /></div>
       <div className="profile-mini-body">
@@ -801,13 +822,14 @@ export function ProjectItem({ project }: { project: Project }) {
     </div></article>;
 }
 
-export function JobListItem({ job, application, showJob, save }: {
-  job: Job; application?: Dashboard['applications'][number]; showJob: () => void; save: () => void;
+export function JobListItem({ job, application, from, save, saving }: {
+  job: Job; application?: Dashboard['applications'][number]; from?: JobPageSource; save: () => void; saving?: boolean;
 }) {
-  return <article className="card job-card">
-    <div className="job-card-top"><button className="job-title" onClick={showJob}><Company job={job} size="large" />
-      <span><h3>{job.title}</h3><small>{job.company}</small></span></button>
-      <button className="icon-btn" aria-pressed={job.saved} aria-label={job.saved ? 'Remove saved job' : 'Save job'} onClick={save}><Bookmark size={20} fill={job.saved ? 'currentColor' : 'none'} /></button>
+  return <article className="card job-card job-link-card">
+    <div className="job-card-top"><div className="job-title"><Company job={job} size="large" />
+      <div><h3><Link className="job-card-link" prefetch={false} href={jobPageHref(job.id, from)}>{job.title}</Link></h3><small>{job.company}</small></div></div>
+      <button type="button" className="icon-btn" aria-pressed={job.saved} aria-label={job.saved ? 'Remove saved job' : 'Save job'}
+        disabled={saving || (job.closed && !job.saved)} onClick={save}><Bookmark size={20} fill={job.saved ? 'currentColor' : 'none'} /></button>
     </div>
     <div className="job-tags"><span><MapPin size={15} /> {job.location}</span><span>{job.workMode}</span><span>{job.employmentType}</span>{job.closed && <span>Closed</span>}</div>
     <div className="job-card-foot"><strong>{job.salary}</strong><span>{application?.timeline[0]?.status ||
@@ -822,15 +844,17 @@ export function SortSelect({ sort, update }: { sort: string; update: (sort: stri
 }
 
 export function Notifications({ dashboard, action, go }: { dashboard: Dashboard; action: Action; go: (view: View) => void }) {
+  const router = useRouter();
   const unread = dashboard.notifications.filter((notice) => !notice.seen).length;
   function openNotice(notice: Dashboard['notifications'][number]) {
-    if (notice.postId) return void (window.location.hash = `home?post=${notice.postId}`);
-    if (notice.threadId) return void (window.location.hash = `messages?thread=${notice.threadId}`);
-    if (notice.jobId) return void (window.location.hash = `jobs?job=${notice.jobId}`);
-    if (notice.articleId) return void (window.location.hash = `publications?article=${notice.articleId}`);
-    if (notice.companyId) return void (window.location.hash = `companies?company=${notice.companyId}`);
-    if (notice.serviceRequestId) return void (window.location.hash = serviceRequestHref(notice.serviceRequestId));
-    if (notice.category === 'Sales') return void (window.location.hash = 'sales?tab=pipeline&view=due');
+    if (notice.postId) return void (router.push(`/feed?post=${notice.postId}`));
+    if (notice.threadId) return void (router.push(`/messages?thread=${notice.threadId}`));
+    if (notice.jobId) return void (router.push(`/jobs/${notice.jobId}`));
+    if (notice.articleId) return void (router.push(`/publications?article=${notice.articleId}`));
+    if (notice.companyId) return void (router.push(`/companies/${notice.companyId}${notice.category==='Company inbox' ? '?tab=inbox' : ''}`));
+    if (notice.serviceRequestId) return void (router.push(serviceRequestHref(notice.serviceRequestId)));
+    if (notice.category === 'Sales') return void (router.push('/sales?tab=pipeline&view=due'));
+    if (notice.category === 'Network' && notice.networkSection) return void (router.push(`/network?tab=${notice.networkSection}`));
     go(notice.category === 'Jobs' ? 'jobs' : notice.category === 'Messages' ? 'messages' : notice.category === 'Campaigns' ? 'advertising' :
       notice.category === 'Network' ? 'network' : notice.category === 'Groups' ? 'groups' :
       notice.category === 'Events' ? 'events' : notice.category === 'Publications' ? 'publications' :

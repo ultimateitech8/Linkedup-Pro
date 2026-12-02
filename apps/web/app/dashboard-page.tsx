@@ -1,15 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { BriefcaseBusiness, ChevronDown, Command, Ellipsis, FlaskConical, GraduationCap, History, LogOut, Search, Store, X } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { AdvertisingView } from './advertising-view';
-import { adminHref } from './admin-navigation';
 import { sendAnalyticsEvent } from './analytics-events';
 import { AnalyticsView } from './analytics-view';
 import { AiView } from './ai-view';
 import { BillingView } from './billing-view';
-import { Avatar, Brand, links, memberLinks, Notifications, ProfilePreview, workspaceLinks } from './components';
+import { Avatar, Brand, memberLinks, Notifications, ProfilePreview, workspaceLinks } from './components';
 import { CompaniesView } from './companies-view';
 import { api, type AccessOptions, type Action, type Dashboard, type View } from './data';
 import { WorkDialog } from './forms';
@@ -17,37 +18,50 @@ import { EventsView } from './events-view';
 import { GamesView } from './games-view';
 import { GroupsView } from './groups-view';
 import { Messages, type InboxTarget } from './inbox-view';
+import { Network } from './network-view';
 import { courseHref, type CourseSearchResult } from './learning-data';
 import { LearningView, ProfileCertificates } from './learning-view';
 import { MemberProfileView } from './member-profile-view';
 import { PublicationsView } from './publications-view';
 import { SalesView } from './sales-view';
 import { serviceProviderHref, type ServiceSearchResult } from './service-data';
+import { jobPageHref, positivePublicId, publicQuery, signInHref } from './public-data';
+import { workspaceHref, workspaceView } from './workspace-routes';
 import { ProfileService, ServicesView } from './services-view';
-import { Home, Jobs, Network, Profile, Saved, SettingsView, type Modal } from './views';
+import { Home, Jobs, Profile, Saved, SettingsView, type JobsArea, type Modal, type NetworkPersonActions } from './views';
 
 type Snapshot = Dashboard | (AccessOptions & { me: null });
 const mobileMoreViews: View[] = ['companies', 'publications', 'learning', 'services', 'sales', 'advertising', 'analytics', 'ai', 'billing', 'games', 'saved'];
 const inMobileMore = (id: View) => mobileMoreViews.includes(id);
 const searchHistoryLimit = 8;
+const jobsTabs = new Map<string, JobsArea>([['saved', 'Saved'], ['applications', 'Applications'], ['alerts', 'Job alerts'], ['manage', 'Manage jobs']]);
 
-function readView(): View {
-  const name = typeof window === 'undefined' ? '' : window.location.hash.slice(1).split('?')[0];
-  if (name === 'member') return 'member';
-  return links.find((item) => item.id === name)?.id ?? 'home';
+const SectionContent = createContext<((view: View, id?: number) => ReactNode) | null>(null);
+
+export function WorkspaceSection({ view, id }: { view: View; id?: number }) {
+  return useContext(SectionContent)?.(view, id) ?? null;
 }
 
-export default function DashboardPage() {
+export default function DashboardPage({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const view = workspaceView(pathname) ?? 'home';
+  const tab = params.get('tab') ?? '';
+  const area = jobsTabs.get(tab) ?? 'Explore';
   const [dashboard, setDashboard] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ message: string; error?: boolean } | null>(null);
-  const [view, setView] = useState<View>('home');
-  const [modal, setModal] = useState<Modal | null>(null);
-  const [area, setArea] = useState('Explore');
-  const [recommendJobs, setRecommendJobs] = useState(false);
-  const [inboxTarget, setInboxTarget] = useState<InboxTarget | null>(null);
+  const [modal, setModal] = useState<Exclude<Modal, { kind: 'job' }> | null>(null);
+  const inboxTarget = useMemo<InboxTarget | null>(() => {
+    const thread = params.get('thread');
+    const person = params.get('person');
+    const application = params.get('application');
+    if (positivePublicId(thread)) return { id: Number(thread) };
+    if (person && /^[\w-]{1,128}$/.test(person)) return { person, application: positivePublicId(application) ? Number(application) : undefined };
+    return null;
+  }, [params]);
   const [inboxRevision, setInboxRevision] = useState(0);
-  const [memberProfileId, setMemberProfileId] = useState('');
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
@@ -58,10 +72,9 @@ export default function DashboardPage() {
   const query = search.trim().toLowerCase();
   const memberId = dashboard?.me?.id;
   const selectThread = useCallback((id?: number) => {
-    setInboxTarget(id ? { id } : null);
-    const hash = id ? `#messages?thread=${id}` : '#messages';
-    if (window.location.hash !== hash) window.location.hash = hash;
-  }, []);
+    const url = id ? `/messages?thread=${id}` : '/messages';
+    if (window.location.pathname + window.location.search !== url) router.push(url, { scroll: false });
+  }, [router]);
   const searchPeople = useMemo(() => query && dashboard?.me ? dashboard.people.filter((person) =>
     `${person.name} ${person.headline}`.toLowerCase().includes(query)).slice(0, 3) : [], [dashboard, query]);
 
@@ -102,44 +115,24 @@ export default function DashboardPage() {
       }
     }
     void load();
-    const onHash = () => {
-      const currentView = readView();
-      if (currentView === 'admin' || currentView === 'moderation') {
-        window.location.replace(adminHref(currentView === 'moderation' ? 'moderation' : undefined));
-        return;
-      }
-      setView(currentView);
-      const params = new URLSearchParams(window.location.hash.split('?')[1]);
-      const person = params.get('person');
-      setMemberProfileId(currentView === 'member' && person && /^[\w-]{1,128}$/.test(person) ? person : '');
-      if (currentView === 'jobs') {
-        setRecommendJobs(params.get('tab') === 'recommended');
-        if (params.get('tab') === 'recommended') setArea('Explore');
-        if (params.get('tab') === 'applications') setArea('My applications');
-        if (params.get('tab') === 'manage') setArea('Manage jobs');
-        const job = params.get('job');
-        if (job && /^\d{1,10}$/.test(job)) setModal({ kind: 'job', id: Number(job) });
-      }
-      if (currentView === 'messages') {
-        const id = params.get('thread');
-        const application = params.get('application');
-        setInboxTarget(id && /^\d{1,10}$/.test(id) ? { id: Number(id) } : person && /^[\w-]{1,128}$/.test(person)
-          ? { person, application: application && /^\d{1,10}$/.test(application) ? Number(application) : undefined } : null);
-      }
-      if (currentView === 'network' && person && /^[\w-]{1,128}$/.test(person)) {
-        window.location.replace(`#member?person=${encodeURIComponent(person)}`);
-      }
-    };
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault(); searchInput.current?.focus();
       }
     };
-    onHash();
-    window.addEventListener('hashchange', onHash);
     window.addEventListener('keydown', onKey);
-    return () => { active = false; window.removeEventListener('hashchange', onHash); window.removeEventListener('keydown', onKey); };
+    return () => { active = false; window.removeEventListener('keydown', onKey); };
   }, [reload]);
+
+  useEffect(() => {
+    const share = params.get('share');
+    const edit = params.get('edit');
+    const person = params.get('person');
+    if (pathname === '/jobs' && positivePublicId(share)) setModal({ kind: 'create', jobId: Number(share) });
+    else if (pathname === '/jobs' && tab === 'manage' && positivePublicId(edit)) setModal({ kind: 'editJob', id: Number(edit) });
+    else if (pathname === '/network' && person && /^[\w-]{1,128}$/.test(person)) setModal({ kind: 'person', id: person });
+    else setModal(null);
+  }, [pathname, params, tab]);
 
   useEffect(() => {
     if (!notice || (notice.error && modal)) return;
@@ -190,15 +183,13 @@ export default function DashboardPage() {
   }, [query, memberId, searchOpen]);
 
   function go(next: View) {
-    if (next === 'admin' || next === 'moderation') {
-      window.location.assign(adminHref(next === 'moderation' ? 'moderation' : undefined));
-      return;
-    }
-    if (view !== next || ((next === 'learning' || next === 'services' || next === 'sales' || next === 'advertising' || next === 'analytics' || next === 'ai' || next === 'billing' || next === 'games') && window.location.hash !== '#' + next)) {
-      window.location.hash = next === 'home' ? '' : next;
-      setView(next);
-      window.scrollTo({ top: 0 });
-    }
+    router.push(workspaceHref(next));
+  }
+
+  function openJobs(next: JobsArea) {
+    if (next === area && view === 'jobs') return;
+    const target = [...jobsTabs].find(([, value]) => value === next)?.[0];
+    router.push('/jobs' + publicQuery({ tab: target ?? '' }));
   }
 
   const action: Action = async (path, body, success, method = 'POST') => {
@@ -221,8 +212,8 @@ export default function DashboardPage() {
         return;
       }
       setModal(null);
-      setInboxTarget(null);
       const result = await reload();
+      router.refresh();
       if (result.me) setNotice({ message: `Switched to ${result.me.name}` });
     } catch (failure) {
       setNotice({ message: (failure as Error).message, error: true });
@@ -239,25 +230,28 @@ export default function DashboardPage() {
   if (!dashboard) return <main className="initial-screen"><Brand />{error ? <><h1>Linkedup Pro couldn’t connect</h1><p>{error}</p>
     <button className="button primary" onClick={() => window.location.reload()}>Try again</button></> : <div className="loading-indicator" aria-label="Loading Linkedup Pro" />}</main>;
   if (!dashboard.me) return <main className="initial-screen"><Brand /><h1>Your session has ended</h1>
-    <a className="button primary" href="/sign-in">Sign in</a><a className="text-link" href="/">Return to the homepage</a>
+    <a className="button primary" href={signInHref(pathname + publicQuery(Object.fromEntries(params)))}>Sign in</a><a className="text-link" href="/">Return to the homepage</a>
   </main>;
 
   const profile = dashboard.me;
   const accountLinks = memberLinks.filter((item) => (item.id !== 'moderation' && item.id !== 'admin') || profile.isModerator);
-  const activeView = view;
-  const show = (next: Modal) => { setNotice(null); setModal(next); };
+  const personPath = pathname.startsWith('/people/') ? pathname.split('/')[2] : undefined;
+  const activeView = personPath && (personPath === profile.id || personPath === profile.publicSlug) ? 'profile' : view === 'member' ? 'network' : view;
+  const show = (next: Modal) => {
+    setNotice(null);
+    if (next.kind === 'job') { router.push(jobPageHref(next.id)); return; }
+    setModal(next);
+  };
   const close = () => {
     setNotice((previous) => previous?.error ? null : previous);
     setModal(null);
   };
-  const showPerson = (id: string) => {
+  const showPerson = (id: string, network?: NetworkPersonActions) => {
     if (id === profile.id) go('profile');
-    else {
-      window.location.hash = `member?person=${encodeURIComponent(id)}`;
-      window.scrollTo({ top: 0 });
-    }
+    else if (network) show({ kind: 'person', id, network });
+    else router.push(`/members/${encodeURIComponent(id)}`);
   };
-  const openMessages = (id: string) => { setModal(null); window.location.hash = `messages?person=${encodeURIComponent(id)}`; };
+  const openMessages = (id: string) => { setModal(null); router.push(`/messages?person=${encodeURIComponent(id)}`); };
   const props = { dashboard, action, show, go, showPerson };
   const searchJobs = query ? dashboard.jobs.filter((job) => !job.closed && `${job.title} ${job.company} ${job.location}`.toLowerCase().includes(query)).slice(0, 3) : [];
   const remote = remoteResults?.query === query && remoteResults.memberId === profile.id ? remoteResults : undefined;
@@ -277,10 +271,44 @@ export default function DashboardPage() {
   };
   const messageCount = dashboard.notifications.filter((item) => item.category === 'Messages' && !item.seen).length;
 
-  return <div className="app-shell">
+  const renderSection = (section: View, id?: number) => {
+    return <>
+      {section === 'home' && <Home {...props} />}
+      {section === 'network' && <Network key={profile.id} action={action} showPerson={showPerson} message={openMessages}
+        revision={dashboard.notifications[0]?.id} />}
+      {section === 'jobs' && <Jobs key={profile.id} {...props} area={area} changeArea={openJobs} />}
+      {section === 'companies' && <CompaniesView key={profile.id} id={id} dashboard={dashboard} action={action}
+        showModal={show} showPerson={showPerson} refreshDashboard={reload}
+        manageJobs={(company) => router.push(`/jobs?tab=manage&company=${company}`)} />}
+      {section === 'groups' && <GroupsView key={profile.id} id={id} dashboard={dashboard} action={action}
+        showPerson={showPerson} showReport={(id) => show({ kind: 'report', id })} />}
+      {section === 'events' && <EventsView key={profile.id} id={id} dashboard={dashboard} action={action}
+        showPerson={showPerson} showReport={(id) => show({ kind: 'report', id })} />}
+      {section === 'publications' && <PublicationsView key={profile.id} dashboard={dashboard} action={action} />}
+      {section === 'learning' && <LearningView key={profile.id} member={profile} />}
+      {section === 'services' && <ServicesView key={profile.id} revision={dashboard.notifications.find((notice) => notice.serviceRequestId)?.id} />}
+      {section === 'sales' && <SalesView key={profile.id} showPerson={showPerson} message={openMessages}
+        revision={dashboard.notifications.find((notice) => notice.category === 'Sales')?.id} />}
+      {section === 'advertising' && <AdvertisingView key={profile.id} />}
+      {section === 'analytics' && <AnalyticsView key={profile.id} />}
+      {section === 'ai' && <AiView key={profile.id} dashboard={dashboard} action={action} openJob={(id) => show({ kind: 'job', id })} />}
+      {section === 'billing' && <BillingView key={profile.id} />}
+      {section === 'games' && <GamesView key={profile.id} shareToFeed={(draft) => show({ kind: 'create', draft })} />}
+      {section === 'messages' && <Messages key={profile.id} dashboard={dashboard} target={inboxTarget} revision={inboxRevision} select={selectThread} />}
+      {section === 'saved' && <Saved {...props} />}
+      {section === 'member' && <MemberProfileView key={pathname} memberId={pathname.split('/')[2]}
+        dashboard={dashboard} action={action} message={openMessages} />}
+      {section === 'profile' && <><Profile {...props} /><ProfileCertificates key={profile.id} profileId={profile.id} />
+        <ProfileService key={profile.id + '-services'} memberId={profile.id} mine /></>}
+      {section === 'settings' && <SettingsView key={profile.id} dashboard={dashboard} action={action}
+        demo={() => show({ kind: 'demo' })} logout={() => void logout()} reload={reload} />}
+    </>;
+  };
+
+  return <SectionContent.Provider value={renderSection}><div className="app-shell">
     <a className="skip" href="#main-content" onClick={(event) => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
     <header className="topbar">
-      <button className="brand-button" aria-label="Linkedup Pro home" onClick={() => go('home')}><Brand /></button>
+      <Link className="brand-button" aria-label="Linkedup Pro home" href="/feed"><Brand /></Link>
       <div className="topbar-main">
         <div className="global-search" onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setSearchOpen(false);
@@ -306,9 +334,9 @@ export default function DashboardPage() {
             </ProfilePreview>)}
             {searchJobs.map((job) => <button key={job.id} onClick={() => { rememberSearch(search); clearSearch(); show({ kind: 'job', id: job.id }); }}>
               <BriefcaseBusiness size={19} /><span><strong>{job.title}</strong><small>{job.company}</small></span></button>)}
-            {remote?.courses.map((course) => <button key={`course-${course.id}`} onClick={() => { rememberSearch(search); clearSearch(); window.location.hash = courseHref(course.id); }}>
+            {remote?.courses.map((course) => <button key={`course-${course.id}`} onClick={() => { rememberSearch(search); clearSearch(); router.push(courseHref(course.id)); }}>
               <GraduationCap size={19} /><span><strong>{course.title}</strong><small>Course · {course.category}</small></span></button>)}
-            {remote?.services.map((offer) => <button key={`service-${offer.id}`} onClick={() => { rememberSearch(search); clearSearch(); window.location.hash = serviceProviderHref(offer.providerId, offer.id); }}>
+            {remote?.services.map((offer) => <button key={`service-${offer.id}`} onClick={() => { rememberSearch(search); clearSearch(); router.push(serviceProviderHref(offer.providerId, offer.id)); }}>
               <Store size={19} /><span><strong>{offer.title}</strong><small>Service · {offer.name}</small></span></button>)}
             {!searchPeople.length && !searchJobs.length && !remote?.courses.length && !remote?.services.length &&
               <p>{remote ? `No results for “${search.trim()}”` : 'Searching…'}</p>}
@@ -338,63 +366,33 @@ export default function DashboardPage() {
     </header>
     <aside className="sidebar">
       <nav aria-label="Main navigation">
-        <div className="nav-group"><p>WORKSPACE</p>{workspaceLinks.map(({ id, label, Icon }) => <button className="nav-button" aria-current={activeView === id ? 'page' : undefined}
-          onClick={() => go(id)} key={id}><Icon size={20} strokeWidth={1.9} /><span>{label}</span>{id === 'messages' && messageCount > 0 && <b>{messageCount}</b>}</button>)}</div>
-        <div className="nav-group account-nav"><p>ACCOUNT</p>{accountLinks.map(({ id, label, Icon }) => <button className="nav-button" aria-current={activeView === id ? 'page' : undefined}
-          onClick={() => go(id)} key={id}><Icon size={20} strokeWidth={1.9} /><span>{label}</span></button>)}</div>
+        <div className="nav-group"><p>WORKSPACE</p>{workspaceLinks.map(({ id, label, Icon }) => <Link className="nav-button" aria-current={activeView === id ? 'page' : undefined}
+          href={workspaceHref(id)} key={id}><Icon size={20} strokeWidth={1.9} /><span>{label}</span>{id === 'messages' && messageCount > 0 && <b>{messageCount}</b>}</Link>)}</div>
+        <div className="nav-group account-nav"><p>ACCOUNT</p>{accountLinks.map(({ id, label, Icon }) => <Link className="nav-button" aria-current={activeView === id ? 'page' : undefined}
+          href={workspaceHref(id)} key={id}><Icon size={20} strokeWidth={1.9} /><span>{label}</span></Link>)}</div>
       </nav>
       {dashboard.demoMode && <button className="demo-control" onClick={() => show({ kind: 'demo' })}><span><FlaskConical size={17} /></span><span><strong>Demo workspace</strong><small>Switch accounts</small></span><ChevronDown size={13} /></button>}
     </aside>
     <nav className="mobile-nav" aria-label="Main navigation">
-      {workspaceLinks.filter(({ id }) => !inMobileMore(id)).map(({ id, label, Icon }) => <button key={id} aria-label={id === 'messages' ? label : undefined}
-        aria-current={activeView === id ? 'page' : undefined} onClick={() => go(id)}>
-        <Icon size={21} /><span>{id === 'home' ? 'Home' : id === 'network' ? 'Network' : id === 'messages' ? 'Inbox' : label}</span></button>)}
+      {workspaceLinks.filter(({ id }) => !inMobileMore(id)).map(({ id, label, Icon }) => <Link key={id} aria-label={id === 'messages' ? label : undefined}
+        aria-current={activeView === id ? 'page' : undefined} href={workspaceHref(id)}>
+        <Icon size={21} /><span>{id === 'home' ? 'Home' : id === 'network' ? 'Network' : id === 'messages' ? 'Inbox' : label}</span></Link>)}
       <details className="mobile-more post-menu">
         <summary aria-label="More" className={inMobileMore(activeView) ? 'active' : ''}><Ellipsis size={22} /><span>More</span></summary>
         <div className="menu-panel mobile-more-panel">{workspaceLinks.filter(({ id }) => inMobileMore(id)).map(({ id, label, Icon }) =>
-          <button key={id} aria-current={activeView === id ? 'page' : undefined} onClick={(event) => {
-            event.currentTarget.closest('details')?.removeAttribute('open');
-            go(id);
-          }}><Icon size={18} /> {label}</button>)}</div>
+          <Link key={id} href={workspaceHref(id)} aria-current={activeView === id ? 'page' : undefined}
+            onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}><Icon size={18} /> {label}</Link>)}</div>
       </details>
     </nav>
     <main className="main-content" id="main-content" tabIndex={-1}>
       <div className={activeView === 'home' ? 'workspace' : 'workspace other-view'}>
-        {activeView === 'home' && <Home {...props} />}
-        {activeView === 'network' && <Network {...props} />}
-        {activeView === 'jobs' && <Jobs {...props} area={area} changeArea={setArea} recommend={recommendJobs} />}
-        {activeView === 'companies' && <CompaniesView key={profile.id} dashboard={dashboard} action={action}
-          showModal={show} showPerson={showPerson} refreshDashboard={reload}
-          manageJobs={() => { setArea('Manage jobs'); go('jobs'); }} />}
-        {activeView === 'groups' && <GroupsView key={profile.id} dashboard={dashboard} action={action}
-          showPerson={showPerson} showReport={(id) => show({ kind: 'report', id })} />}
-        {activeView === 'events' && <EventsView key={profile.id} dashboard={dashboard} action={action}
-          showPerson={showPerson} showReport={(id) => show({ kind: 'report', id })} />}
-        {activeView === 'publications' && <PublicationsView key={profile.id} dashboard={dashboard} action={action} />}
-        {activeView === 'learning' && <LearningView key={profile.id} member={profile} />}
-        {activeView === 'services' && <ServicesView key={profile.id} revision={dashboard.notifications.find((notice) => notice.serviceRequestId)?.id} />}
-        {activeView === 'sales' && <SalesView key={profile.id} showPerson={showPerson} message={openMessages}
-          revision={dashboard.notifications.find((notice) => notice.category === 'Sales')?.id} />}
-        {activeView === 'advertising' && <AdvertisingView key={profile.id} />}
-        {activeView === 'analytics' && <AnalyticsView key={profile.id} />}
-        {activeView === 'ai' && <AiView key={profile.id} dashboard={dashboard} action={action} openJob={(id) => show({ kind: 'job', id })} />}
-        {activeView === 'billing' && <BillingView key={profile.id} />}
-        {activeView === 'games' && <GamesView key={profile.id} shareToFeed={(draft) => show({ kind: 'create', draft })} />}
-        {activeView === 'messages' && <Messages key={profile.id} dashboard={dashboard} target={inboxTarget} revision={inboxRevision} select={selectThread} />}
-        {activeView === 'saved' && <Saved {...props} />}
-        {activeView === 'member' && memberProfileId && <MemberProfileView key={memberProfileId} memberId={memberProfileId}
-          dashboard={dashboard} action={action} message={openMessages} />}
-        {activeView === 'profile' && <><Profile {...props} /><ProfileCertificates key={profile.id} profileId={profile.id} />
-          <ProfileService key={profile.id + '-services'} memberId={profile.id} mine /></>}
-        {activeView === 'settings' && <SettingsView key={profile.id} dashboard={dashboard} action={action}
-          demo={() => show({ kind: 'demo' })} logout={() => void logout()} reload={reload} />}
+        {children}
       </div>
     </main>
     {modal && <WorkDialog key={modal.kind + ('id' in modal ? modal.id : '')} modal={modal} dashboard={dashboard} action={action}
-      close={close} show={show} switchDemo={switchDemo} error={notice?.error ? notice.message : undefined}
-      goMessages={openMessages}
-      applications={() => { setArea('My applications'); go('jobs'); }} />}
+      close={close} switchDemo={switchDemo} error={notice?.error ? notice.message : undefined}
+      goMessages={openMessages} />}
     {notice && !(modal && notice.error) && <div className={`toast ${notice.error ? 'toast-error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.message}
       <button aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={17} /></button></div>}
-  </div>;
+  </div></SectionContent.Provider>;
 }

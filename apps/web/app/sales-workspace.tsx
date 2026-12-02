@@ -1,5 +1,7 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useState } from 'react';
 import { Bell, Download, FolderOpen, MessageCircle, Plus } from 'lucide-react';
 import { useApiMutation } from './api-resource';
@@ -73,7 +75,7 @@ export function SalesPipeline({ workspace, refresh, initial, showPerson, message
           <button className="text-link" onClick={() => setRemoval({ name: lead.name, path: leadPath(lead.id), kind: 'lead' })}>Remove lead</button>
         </div>
       </article>)}</div> : <Empty title={filter === 'All stages' ? 'No saved leads yet' : 'No leads in this view'}>
-        <a className="text-link" href="#sales">Find leads</a>
+        <Link className="text-link" href="/sales">Find leads</Link>
       </Empty> : workspace.accounts.length ? <div className="sales-pipeline-list">{workspace.accounts.map((account) =>
         <article className="card content-card sales-pipeline-card" key={account.id}>
           <AccountIdentity account={account} /><AccountSignals account={account} />
@@ -81,7 +83,7 @@ export function SalesPipeline({ workspace, refresh, initial, showPerson, message
             <FollowAccount key={String(account.watching)} account={account} refresh={refresh} />
             <button className="text-link" onClick={() => setRemoval({ name: account.name, path: accountPath(account.id), kind: 'account' })}>Remove account</button>
           </div>
-        </article>)}</div> : <Empty title="No saved accounts yet"><a className="text-link" href="#sales?tab=accounts">Find accounts</a></Empty>}
+        </article>)}</div> : <Empty title="No saved accounts yet"><Link className="text-link" href="/sales?tab=accounts">Find accounts</Link></Empty>}
     {editing && <SavedLeadForm lead={editing} close={() => setEditing(null)} saved={() => { setEditing(null); refresh(); }} />}
     {removal && <ConfirmSalesChange title={`Remove saved ${removal.kind}?`} label={`Remove ${removal.kind}`} path={removal.path} method="PUT"
       copy={removal.kind === 'lead' ? `${removal.name} will be removed from your lists. Private notes and follow-ups will be deleted.` :
@@ -106,9 +108,10 @@ function ListEntry({ listId, kind, id, refresh, children }: {
 export function SalesLists({ workspace, selectedId, showPerson, refresh }: {
   workspace: SalesWorkspace; selectedId?: number; showPerson: (id: string) => void; refresh: () => void;
 }) {
+  const router = useRouter();
   const [panel, setPanel] = useState<'create' | 'rename' | 'add' | 'delete' | null>(null);
   const list = workspace.lists.find((entry) => entry.id === selectedId) ?? workspace.lists[0];
-  const open = (id?: number) => { window.location.hash = salesListHref(id); };
+  const open = (id?: number) => { router.push(salesListHref(id)); };
   const finished = (id?: number) => { setPanel(null); if (id) open(id); refresh(); };
   const leads = list ? workspace.leads.filter((lead) => list.leadIds.includes(lead.id)) : [];
   const accounts = list ? workspace.accounts.filter((account) => list.accountIds.includes(account.id)) : [];
@@ -117,10 +120,10 @@ export function SalesLists({ workspace, selectedId, showPerson, refresh }: {
       <button className="button primary" onClick={() => setPanel('create')}><Plus size={17} /> New list</button></div>
     {list ? <div className="sales-list-layout">
       <nav className="card sales-list-nav" aria-label="Prospect lists">
-        {workspace.lists.map((entry) => <a className="sales-list-link" href={salesListHref(entry.id)} key={entry.id}
+        {workspace.lists.map((entry) => <Link className="sales-list-link" href={salesListHref(entry.id)} key={entry.id}
           aria-current={entry.id === list.id ? 'page' : undefined} onClick={() => setPanel(null)}>
           <FolderOpen size={17} /><span>{entry.name}</span><small>{entry.leadIds.length + entry.accountIds.length}</small>
-        </a>)}
+        </Link>)}
       </nav>
       <section className="card content-card sales-list-detail">
         <div className="sales-list-heading"><h2>{list.name}</h2><div className="sales-actions">
@@ -135,7 +138,7 @@ export function SalesLists({ workspace, selectedId, showPerson, refresh }: {
             <p className="muted">{lead.stage}</p></div></div>
         </ListEntry>)}
         {accounts.map((account) => <ListEntry listId={list.id} kind="accounts" id={account.id} refresh={refresh} key={`account-${account.id}`}>
-          <div className="sales-person"><BrandAvatar brand={account} size={39} /><div><a className="sales-title" href={companyHref(account.id)}>{account.name}</a>
+          <div className="sales-person"><BrandAvatar brand={account} size={39} /><div><Link className="sales-title" href={companyHref(account.id)}>{account.name}</Link>
             <p className="muted">{account.industry}</p></div></div>
         </ListEntry>)}
       </section>

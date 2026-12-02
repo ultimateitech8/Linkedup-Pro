@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { entryDate, recordTypes, type ProfileArticle, type ProfileEntry, type RecordKind } from './profile-records-data';
 import { signInHref } from './public-data';
@@ -44,8 +45,8 @@ export function ProfilePublications({ entries, guest = false, open }: {
   if (!entries.length) return null;
   return <section className="card content-card profile-entry-section"><h2>Publications</h2>
     <ul className="profile-entry-list">{entries.map((article) => {
-      const hash = `#publications?article=${article.id}`;
-      return <li key={article.id}><a className="text-link" href={guest ? signInHref('/' + hash) : hash} onClick={open}>{article.title}</a>
+      const href = `/publications?article=${article.id}`;
+      return <li key={article.id}><Link className="text-link" href={guest ? signInHref(href) : href} onClick={open}>{article.title}</Link>
         {article.excerpt && <p className="muted profile-entry-description">{article.excerpt}</p>}
       </li>;
     })}</ul>

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { Search, UserRound } from 'lucide-react';
 import { numberText, shortDate, type PersonalAnalytics, type ProfileActivity } from './analytics-data';
@@ -66,7 +67,7 @@ export function PersonalReport({ report }: { report: PersonalAnalytics }) {
       <p className="analytics-meta">{numberText(publishing.views)} article views · {numberText(publishing.readers)} unique readers</p>
       {publishing.articles.length > 0 ? <ReportTable label="Article readership" headers={['Article', 'Views', 'Unique readers']}>
         {publishing.articles.map((article) => <tr key={article.id}><th scope="row">
-          <a className="text-link" href={`#publications?article=${article.id}`}>{article.title}</a><small>{shortDate(article.publishedAt)}</small>
+          <Link className="text-link" href={`/publications?article=${article.id}`}>{article.title}</Link><small>{shortDate(article.publishedAt)}</small>
         </th><td>{numberText(article.views)}</td><td>{numberText(article.readers)}</td></tr>)}
       </ReportTable> : <p className="muted">No published articles or readership activity in this date range.</p>}
     </section>
@@ -75,7 +76,7 @@ export function PersonalReport({ report }: { report: PersonalAnalytics }) {
       {publishing.newsletters.length > 0 ? <ReportTable label="Newsletter performance"
         headers={['Newsletter', 'Current subscribers', 'New active subscribers', 'Editions published', 'Unique readers']}>
         {publishing.newsletters.map((newsletter) => <tr key={newsletter.id}>
-          <th scope="row"><a className="text-link" href={`#publications?newsletter=${newsletter.id}`}>{newsletter.title}</a></th>
+          <th scope="row"><Link className="text-link" href={`/publications?newsletter=${newsletter.id}`}>{newsletter.title}</Link></th>
           <td>{numberText(newsletter.subscribers)}</td><td>{numberText(newsletter.newSubscribers)}</td>
           <td>{numberText(newsletter.editions)}</td><td>{numberText(newsletter.readers)}</td>
         </tr>)}

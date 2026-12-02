@@ -1,7 +1,8 @@
 'use client';
 
+import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useMemo, useEffect, useState, type FormEvent } from 'react';
 import { BookOpenText, Link2, Mail, PenLine, Plus, Search, UsersRound } from 'lucide-react';
 import { ArticleBody } from './article-body';
 import { Avatar, Dialog, Empty } from './components';
@@ -16,12 +17,9 @@ const ComposeArticle = dynamic(() => import('./article-editor').then((module) =>
 });
 type Route = { kind: 'article' | 'newsletter'; id: number } | null;
 type Writer = { article?: ArticleDetail; newsletterId?: number; newsletterTitle?: string };
-const directoryTabs = ['Articles', 'Newsletters', 'My writing'];
+const directoryTabs = ['Articles', 'Newsletters', 'Subscribed', 'My writing'];
 
-function readRoute(): Route {
-  const [route, parameters] = window.location.hash.split('?');
-  if (route !== '#publications') return null;
-  const values = new URLSearchParams(parameters);
+function readRoute(values: Pick<URLSearchParams,'get'>): Route {
   for (const kind of ['article', 'newsletter'] as const) {
     const id = Number(values.get(kind));
     if (Number.isInteger(id) && id > 0) return { kind, id };
@@ -71,7 +69,11 @@ function NewsletterCard({ newsletter, open }: { newsletter: Newsletter; open: ()
 }
 
 export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; action: Action }) {
-  const [route, setRoute] = useState<Route>(null);
+  const router = useRouter();
+  const params = useSearchParams();
+  const articleId = params.get('article');
+  const newsletterId = params.get('newsletter');
+  const route = useMemo(() => readRoute(new URLSearchParams({article:articleId ?? '', newsletter:newsletterId ?? ''})), [articleId, newsletterId]);
   const [directory, setDirectory] = useState<PublicationDirectory | null>(null);
   const [article, setArticle] = useState<ArticleDetail | null>(null);
   const [newsletter, setNewsletter] = useState<NewsletterDetail | null>(null);
@@ -101,19 +103,14 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
     }
   }, []);
 
+  const selectedTab = params.get('tab');
+  const createArticle = params.get('write') === 'article';
   useEffect(() => {
-    const change = () => {
-      setRoute(readRoute());
-      const [, parameters] = window.location.hash.split('?');
-      const createArticle = window.location.hash.startsWith('#publications') && new URLSearchParams(parameters).get('write') === 'article';
-      setWriter(createArticle ? {} : null);
-      setNewsletterForm(null);
-      setStatus('');
-    };
-    change();
-    window.addEventListener('hashchange', change);
-    return () => window.removeEventListener('hashchange', change);
-  }, []);
+    if (selectedTab === 'subscribed') setTab('Subscribed');
+    setWriter(createArticle ? {} : null);
+    setNewsletterForm(null);
+    setStatus('');
+  }, [route, selectedTab, createArticle]);
   useEffect(() => {
     const controller = new AbortController();
     void load(route, controller.signal);
@@ -121,13 +118,12 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
   }, [route, load, latestNotice]);
 
   function open(target: Route) {
-    const hash = target ? `publications?${target.kind}=${target.id}` : 'publications';
-    if (window.location.hash === '#' + hash) {
+    const href = target ? `/publications?${target.kind}=${target.id}` : '/publications';
+    if (window.location.pathname + window.location.search === href) {
       setWriter(null);
       setNewsletterForm(null);
       void load(target);
-    } else window.location.hash = hash;
-    window.scrollTo({ top: 0 });
+    } else router.push(href);
   }
 
   function openEditor(next: Writer) {
@@ -137,7 +133,7 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
   }
 
   async function share(target: Exclude<Route, null>) {
-    const url = new URL(`/#publications?${target.kind}=${target.id}`, window.location.origin).href;
+    const url = new URL(`/publications?${target.kind}=${target.id}`, window.location.origin).href;
     try {
       await navigator.clipboard.writeText(url);
       setStatus(target.kind === 'article' ? 'Article link copied.' : 'Newsletter link copied.');
@@ -156,9 +152,7 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
   if (writer) return <ComposeArticle {...writer}
     close={() => {
       setWriter(null);
-      if (new URLSearchParams(window.location.hash.split('?')[1]).get('write') === 'article') {
-        window.history.replaceState(null, '', '#publications');
-      }
+      if (createArticle) router.replace('/publications');
       window.scrollTo({ top: 0 });
     }}
     save={async (form, mode) => {
@@ -173,8 +167,9 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
   const search = query.trim().toLowerCase();
   const findArticles = (items: Article[]) => items.filter((item) =>
     !search || `${articleTitle(item.title)} ${item.excerpt} ${item.author.name} ${item.newsletterTitle ?? ''}`.toLowerCase().includes(search));
-  const newsletters = (directory?.newsletters ?? []).filter((item) =>
-    !search || `${item.title} ${item.description} ${item.author.name}`.toLowerCase().includes(search));
+  const showNewsletters = tab === 'Newsletters' || tab === 'Subscribed';
+  const newsletters = (directory?.newsletters ?? []).filter((item) => (tab !== 'Subscribed' || item.subscribed)
+    && (!search || `${item.title} ${item.description} ${item.author.name}`.toLowerCase().includes(search)));
 
   let content;
   if (error) {
@@ -263,10 +258,10 @@ export function PublicationsView({ dashboard, action }: { dashboard: Dashboard; 
         </div></div>
       <div className="group-tools"><FilterTabs values={directoryTabs} current={tab} change={(value) => { setTab(value); setQuery(''); }} />
         <label className="group-search"><Search size={18} /><span className="sr-only">Search articles and newsletters</span>
-          <input placeholder={tab === 'Newsletters' ? 'Search newsletters' : 'Search articles'} value={query} onChange={(event) => setQuery(event.target.value)} /></label></div>
-      {tab === 'Newsletters' ? newsletters.length > 0 ? <div className="publication-grid">{newsletters.map((item) =>
+          <input placeholder={showNewsletters ? 'Search newsletters' : 'Search articles'} value={query} onChange={(event) => setQuery(event.target.value)} /></label></div>
+      {showNewsletters ? newsletters.length > 0 ? <div className="publication-grid">{newsletters.map((item) =>
         <NewsletterCard key={item.id} newsletter={item} open={() => open({ kind: 'newsletter', id: item.id })} />)}</div> :
-        <Empty title={search ? 'No matching newsletters' : 'No newsletters yet'} /> :
+        <Empty title={search ? 'No matching newsletters' : tab === 'Subscribed' ? 'No newsletter subscriptions yet' : 'No newsletters yet'} /> :
         articles.length > 0 ? <div className="publication-grid">{articles.map((item) =>
           <ArticleCard key={item.id} article={item} personal={tab === 'My writing'} open={() => open({ kind: 'article', id: item.id })} />)}</div> :
           <Empty title={search ? 'No matching articles' : tab === 'My writing' ? 'No drafts or articles yet' : 'No published articles yet'}>

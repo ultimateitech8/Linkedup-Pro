@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useRef, useState, type FormEvent } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api } from './data';
@@ -32,6 +33,7 @@ function LessonFields({ number, position, value, remove }: {
 }
 
 export function CourseForm({ draft, close, saved }: { draft?: CourseDetail; close: () => void; saved: () => void }) {
+  const router = useRouter();
   const [keys, setKeys] = useState(() => draft?.draftLessons?.map((_, index) => index) ?? [0]);
   const nextKey = useRef(keys.length);
   const [busy, setBusy] = useState(false);
@@ -60,7 +62,7 @@ export function CourseForm({ draft, close, saved }: { draft?: CourseDetail; clos
         method: draft ? 'PATCH' : 'POST', body: JSON.stringify(body)
       });
       saved();
-      window.location.hash = courseHref(result.id);
+      router.push(courseHref(result.id));
     } catch (failure) {
       setError((failure as Error).message);
     } finally {

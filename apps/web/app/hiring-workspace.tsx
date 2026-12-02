@@ -1,10 +1,13 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { BadgeCheck, Download, ExternalLink, MessageCircle, Users } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
 import { Avatar, Dialog, Empty, ResumeLink } from './components';
 import { day, type Action, type Dashboard, type Hiring, type Job, type ScreeningAnswer } from './data';
+import { jobPageHref } from './public-data';
 import type { Modal } from './views';
 
 const stages = ['Submitted','In review','Shortlisted','Interview','Offer','Hired','Not selected','Role closed'];
@@ -20,10 +23,13 @@ export function HiringWorkspace({ dashboard, action, show }: {
   dashboard: Dashboard; action: Action; show: (modal: Modal) => void;
 }) {
   const [selected, setSelected] = useState<number>();
-  const owned = dashboard.jobs.filter((job) => job.canManage);
+  const id = Number(useSearchParams().get('company'));
+  const company = Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  const owned = dashboard.jobs.filter((job) => job.canManage && (!company || job.companyId===company));
   const job = owned.find((item) => item.id===selected) ?? owned[0];
-  if (!job) return <Empty title="You haven’t posted a job">Publish a listing to manage its applicants.</Empty>;
+  if (!job) return <Empty title={company ? 'No jobs to manage at this company' : 'You haven’t posted a job'}>Publish a listing to manage its applicants.</Empty>;
   return <div className="column-stack">
+    {company && <Link className="text-link" href={`/companies/${company}`}>Back to {job.company}</Link>}
     <label className="card hiring-job-picker"><strong>Hiring workspace</strong><select aria-label="Choose a job to manage" value={job.id}
       onChange={(event) => setSelected(Number(event.target.value))}>
       {owned.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.company}{item.closed ? ' (Closed)' : ''}</option>)}
@@ -48,10 +54,10 @@ function HiringRole({ job, applications, action, show, ai }: {
         {job.closed && <span className="status">{job.hiddenByModeration ? 'Hidden by moderation' : 'Closed'}</span>}
       </div>
       <div className="button-row">
-        <button className="button secondary compact" onClick={() => show({ kind: 'job', id: job.id })}>View listing</button>
+        <Link className="button secondary compact" href={jobPageHref(job.id,'manage')} prefetch={false}>View listing</Link>
         {!job.closed && <button className="button secondary compact" onClick={() => show({ kind: 'editJob', id: job.id })}>Edit listing</button>}
-        {!job.closed && job.companyId && <a className="button secondary compact"
-          href={`#advertising?new=1&company=${job.companyId}&job=${job.id}`}>Promote listing</a>}
+        {!job.closed && job.companyId && <Link className="button secondary compact"
+          href={`/advertising?new=1&company=${job.companyId}&job=${job.id}`}>Promote listing</Link>}
         {applications.length>0 && <a className="button secondary compact" href={`/api/hiring/jobs/${job.id}/export`} download><Download size={16} /> Applicants CSV</a>}
         {!job.closed && <button className="button secondary compact" onClick={() => {
           if (window.confirm('Close this listing and notify its applicants?')) void action(`jobs/${job.id}/close`,undefined,'Job closed');
@@ -83,7 +89,7 @@ function HiringRole({ job, applications, action, show, ai }: {
             {item.project.url && <a className="text-link" href={item.project.url} target="_blank" rel="noreferrer">View work <ExternalLink size={13} /></a>}
           </div>}
           <div className="button-row">
-            <a className="button secondary compact" href={`#messages?person=${encodeURIComponent(item.applicantId)}&application=${item.id}`}><MessageCircle size={16} /> Message applicant</a>
+            <Link className="button secondary compact" href={`/messages?person=${encodeURIComponent(item.applicantId)}&application=${item.id}`}><MessageCircle size={16} /> Message applicant</Link>
             <button className="button secondary compact" onClick={() => setNotes(item)}>Team notes</button>
           </div>
         </div>
@@ -176,7 +182,7 @@ function CandidateDiscovery({ job, view, show, ai }: { job: Job; view: 'discover
           {candidate.careerStatus==='open-to-work' && <span className="status">Open to work</span>}
         </div>
         {!!candidate.skills.length && <small>{candidate.skills.join(', ')}</small>}
-        <div className="button-row"><a href={`#messages?person=${encodeURIComponent(candidate.id)}`} className="button secondary compact">Message</a>
+        <div className="button-row"><Link href={`/messages?person=${encodeURIComponent(candidate.id)}`} className="button secondary compact">Message</Link>
           <button className="button secondary compact" disabled={mutation.busy} onClick={async () => {
             if (await mutation.save(`hiring/jobs/${job.id}/talent`,{ member: candidate.id, saved: !candidate.pooled },'PATCH')) refresh();
           }}>{candidate.pooled ? 'Remove from talent pool' : 'Save to talent pool'}</button></div>

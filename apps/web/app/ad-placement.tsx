@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { useApiMutation } from './api-resource';
@@ -28,6 +29,7 @@ function LeadForm({ ad, member, close, sent }: { ad: FeedAd; member: Me; close: 
 }
 
 export function SponsoredPlacement({ member }: { member: Me }) {
+  const router = useRouter();
   const slot = useRef<HTMLDivElement>(null);
   const [ad, setAd] = useState<FeedAd | null>(null);
   const [form, setForm] = useState(false);
@@ -57,9 +59,9 @@ export function SponsoredPlacement({ member }: { member: Me }) {
       `advertising/deliveries/${ad.id}/click`, {}
     );
     if (next?.objective === 'lead') setForm(true);
-    if (next?.objective === 'company') window.location.hash = `companies?company=${next.companyId}`;
+    if (next?.objective === 'company') router.push(`/companies/${next.companyId}`);
     if (next?.objective === 'website' && next.destination) window.location.assign(next.destination);
-    if (next?.objective === 'job' && next.jobId) window.location.hash = `jobs?job=${next.jobId}`;
+    if (next?.objective === 'job' && next.jobId) router.push(`/jobs/${next.jobId}`);
   }
 
   return <div ref={slot} className="ad-feed-slot">{ad && <>

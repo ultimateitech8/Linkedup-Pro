@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { Fragment, useState } from 'react';
 import { Award, BriefcaseBusiness, ChevronLeft, ChevronRight, Download, FileText, Link2 } from 'lucide-react';
 import type { Action, Post } from './data';
@@ -9,7 +10,7 @@ export function FeedText({ text }: { text: string }) {
   function hashtags(value: string, key: string) {
     const parts = value.split(/(#[\p{L}\p{N}_-]{1,50})/u);
     return parts.map((part, index) => index % 2
-      ? <a className="feed-hashtag" key={`${key}-${index}`} href={`#home?q=${encodeURIComponent(part)}`}>{part}</a>
+      ? <Link className="feed-hashtag" key={`${key}-${index}`} href={`/feed?q=${encodeURIComponent(part)}`}>{part}</Link>
       : <Fragment key={`${key}-${index}`}>{part}</Fragment>);
   }
   const parts = text.split(/(\*\*[\s\S]+?\*\*)/g);
@@ -86,7 +87,7 @@ export function FeedContent({ post, action, openJob, showPerson }: {
     {post.body && <FeedText text={post.body} />}
     {Boolean(post.mentionedMembers?.length || post.mentionedCompanies?.length) && <div className="feed-mentions" aria-label="Mentions">
       {post.mentionedMembers?.map((person) => <button className="text-link" key={person.id} onClick={() => showPerson(person.id)}>@{person.name}</button>)}
-      {post.mentionedCompanies?.map((company) => <a className="text-link" key={company.id} href={`#companies?company=${company.id}`}>@{company.name}</a>)}
+      {post.mentionedCompanies?.map((company) => <Link className="text-link" key={company.id} href={`/companies/${company.id}`}>@{company.name}</Link>)}
     </div>}
     <FeedPostMedia post={post} action={action} openJob={openJob} />
   </>;

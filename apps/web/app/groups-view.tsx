@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Globe2, LockKeyhole, MessageCircle, Plus, Search, ShieldCheck, UsersRound } from 'lucide-react';
 import { Avatar, Dialog, Empty, FeedPost } from './components';
@@ -28,13 +29,6 @@ const results = {
 };
 const directoryTabs = ['Discover', 'My groups', 'Invitations'];
 
-function currentGroup() {
-  const hash = window.location.hash.split('?');
-  if (hash[0] !== '#groups') return null;
-  const group = Number(new URLSearchParams(hash[1]).get('group'));
-  return Number.isInteger(group) && group > 0 ? group : null;
-}
-
 function Visibility({ group }: { group: Group }) {
   const Icon = group.visibility === 'private' ? LockKeyhole : Globe2;
   return <span className="status group-visibility"><Icon size={14} />{group.visibility === 'private' ? 'Private' : 'Public'}</span>;
@@ -62,13 +56,15 @@ function GroupCard({ group, open }: { group: Group; open: (group: number) => voi
   </article>;
 }
 
-export function GroupsView({ dashboard, action, showPerson, showReport }: {
-  dashboard: Dashboard; action: Action; showPerson: (id: string) => void; showReport: (id: number) => void;
+export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
+  id?: number; dashboard: Dashboard; action: Action; showPerson: (id: string) => void; showReport: (id: number) => void;
 }) {
   const [groups, setGroups] = useState<Group[] | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  const selected = id ?? null;
+  const router = useRouter();
+  const params = useSearchParams();
   const [detail, setDetail] = useState<GroupDetail | null>(null);
-  const [directory, setDirectory] = useState('Discover');
+  const directory = params.get('tab') === 'joined' ? 'My groups' : params.get('tab') === 'invitations' ? 'Invitations' : 'Discover';
   const [tab, setTab] = useState('Discussions');
   const [query, setQuery] = useState('');
   const [invitee, setInvitee] = useState('');
@@ -93,16 +89,10 @@ export function GroupsView({ dashboard, action, showPerson, showReport }: {
     }
   }, []);
   useEffect(() => {
-    const update = () => {
-      setSelected(currentGroup());
-      setTab('Discussions');
-      setInvitee('');
-      setDialog(null);
-    };
-    update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
+    setTab('Discussions');
+    setInvitee('');
+    setDialog(null);
+  }, [selected]);
   useEffect(() => {
     const controller = new AbortController();
     void load(selected, controller.signal);
@@ -110,8 +100,7 @@ export function GroupsView({ dashboard, action, showPerson, showReport }: {
   }, [selected, load, groupNotice]);
 
   function open(group: number | null) {
-    window.location.hash = group ? `groups?group=${group}` : 'groups';
-    window.scrollTo({ top: 0 });
+    router.push(group ? `/groups/${group}` : '/groups');
   }
 
   function show(kind: typeof dialog) {
@@ -121,7 +110,7 @@ export function GroupsView({ dashboard, action, showPerson, showReport }: {
 
   const refreshAfter: Action = async (path, data, success, method) => {
     const ok = await action(path, data, success, method);
-    if (ok && currentGroup() === selected) await load(selected);
+    if (ok && window.location.pathname === (selected ? `/groups/${selected}` : '/groups')) await load(selected);
     return ok;
   };
 
@@ -274,7 +263,7 @@ export function GroupsView({ dashboard, action, showPerson, showReport }: {
       <div className="page-intro"><div><h1>Groups</h1><p>Find people in your field and share what you’re learning.</p></div>
         <button className="button primary" onClick={() => show('create')}><Plus size={18} /> Create a group</button></div>
       <div className="group-tools">
-        <FilterTabs values={directoryTabs} current={directory} change={setDirectory} />
+        <FilterTabs values={directoryTabs} current={directory} change={(next) => router.push(next === 'My groups' ? '/groups?tab=joined' : next === 'Invitations' ? '/groups?tab=invitations' : '/groups', { scroll: false })} />
         <label className="group-search"><Search size={18} /><span className="sr-only">Search groups</span><input
           placeholder="Search name or industry" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>

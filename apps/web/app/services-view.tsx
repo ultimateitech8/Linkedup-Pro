@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useState } from 'react';
 import { BriefcaseBusiness, Building2, Globe2, MapPin, Pencil, Plus, Search } from 'lucide-react';
 import { Avatar, Empty } from './components';
 import { ListingCard, ProviderPage } from './service-provider-view';
@@ -20,33 +22,32 @@ type Route =
   | { kind: 'request'; id: number };
 const sections: Section[] = ['Discover', 'My requests', 'Provider dashboard'];
 
-function readServiceRoute(): Route {
-  const hash = new URLSearchParams(window.location.hash.split('?')[1]);
+function readServiceRoute(params: Pick<URLSearchParams,'get'>): Route {
   const id = (field: string) => {
-    const value = Number(hash.get(field));
+    const value = Number(params.get(field));
     return Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : undefined;
   };
   const request = id('request');
   if (request) return { kind: 'request', id: request };
   const provider = id('provider');
   if (provider) return { kind: 'provider', id: provider, listing: id('listing') };
-  const tab = hash.get('tab');
+  const tab = params.get('tab');
   return { kind: 'directory', section: tab === 'requests' ? 'My requests' : tab === 'manage' ? 'Provider dashboard' : 'Discover',
-    received: hash.get('side') === 'received' };
+    received: params.get('side') === 'received' };
 }
 
 function DiscoveryCard({ offering }: { offering: DirectoryOffering }) {
   return <article className="card service-listing-card">
     <div className="service-person"><Avatar person={offering} size={41} /><div><strong>{offering.name}</strong><small>{offering.headline}</small></div></div>
     <div><span className="status violet">{offering.category}</span>
-      <h2><a href={serviceProviderHref(offering.providerId, offering.id)}>{offering.title}</a></h2>
+      <h2><Link href={serviceProviderHref(offering.providerId, offering.id)}>{offering.title}</Link></h2>
     </div>
     <p className="service-card-description">{offering.description}</p>
     <div className="service-card-meta"><span><Globe2 size={16} /> {serviceWorkMode(offering.workMode)}</span>
       {offering.location && <span><MapPin size={15} /> {offering.location}</span>}
     </div>
     <div className="service-card-footer"><ServiceRating rating={offering.rating} count={offering.reviewCount} />
-      <a className="text-link" href={serviceProviderHref(offering.providerId)}>Service page</a>
+      <Link className="text-link" href={serviceProviderHref(offering.providerId)}>Service page</Link>
     </div>
   </article>;
 }
@@ -105,13 +106,13 @@ function ManageServices({ revision }: { revision?: number }) {
       <section className="card content-card service-manage-summary">
         <div className="service-person"><Avatar person={provider} size={48} /><div><h2>{provider.name}</h2><p className="muted">{provider.headline}</p></div></div>
         <div className="service-actions"><span className={`status ${provider.accepting ? 'green' : ''}`}>{provider.accepting ? 'Accepting new requests' : 'New requests paused'}</span>
-          <a className="button secondary" href={serviceProviderHref(provider.id)}>View service page</a>
+          <Link className="button secondary" href={serviceProviderHref(provider.id)}>View service page</Link>
           <button className="button secondary" onClick={() => setPanel({ type: 'page' })}><Pencil size={16} /> Edit service page</button>
         </div>
       </section>
-      <a className="card service-lead-link" href="#services?tab=requests&side=received"><span className="tile-icon"><BriefcaseBusiness size={19} /></span>
+      <Link className="card service-lead-link" href="/services?tab=requests&side=received"><span className="tile-icon"><BriefcaseBusiness size={19} /></span>
         <span><strong>{provider.leads ?? 0} {(provider.leads ?? 0) === 1 ? 'open lead' : 'open leads'}</strong><small>View incoming service requests</small></span>
-      </a>
+      </Link>
       <div className="section-heading service-listing-heading"><h2>Your listings</h2>
         <button className="button primary" onClick={() => setPanel({ type: 'listing' })}><Plus size={17} /> Add listing</button></div>
       {provider.offerings.length ? <div className="service-listing-grid">{provider.offerings.map((offering) =>
@@ -131,33 +132,23 @@ export function ProfileService({ memberId, mine, close }: { memberId: string; mi
   return <section className={mine ? 'card content-card service-profile' : 'member-projects service-profile'}>
     {mine ? <h2>Services</h2> : <h3>Services</h3>}
     {summary && <p>{summary.headline}</p>}
-    <a className="text-link" href={summary ? serviceProviderHref(summary.id) : '#services?tab=manage'} onClick={close}>
+    <Link className="text-link" href={summary ? serviceProviderHref(summary.id) : '/services?tab=manage'} onClick={close}>
       <BriefcaseBusiness size={16} /> {summary ? 'View service page' : 'Offer your services'}
-    </a>
+    </Link>
   </section>;
 }
 
 export function ServicesView({ revision }: { revision?: number }) {
-  const [route, setRoute] = useState<Route>();
-  useEffect(() => {
-    function update() {
-      if (window.location.hash.split('?')[0] !== '#services') return;
-      setRoute(readServiceRoute());
-      window.scrollTo({ top: 0 });
-    }
-    update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
+  const router = useRouter();
+  const route = readServiceRoute(useSearchParams());
 
-  if (!route) return <p className="muted" role="status">Loading Services…</p>;
   if (route.kind === 'provider') return <ProviderPage key={`${route.id}:${route.listing ?? ''}`} id={route.id} listing={route.listing} />;
   if (route.kind === 'request') return <ViewServiceRequest key={route.id} id={route.id} revision={revision} />;
   return <div className="services">
     <header className="services-banner"><div><h1>Services</h1>
       <p>Find freelancers and consultants for your next project.</p></div><BriefcaseBusiness size={88} strokeWidth={1.12} aria-hidden="true" /></header>
     <FilterTabs values={sections} current={route.section} change={(value) => {
-      window.location.hash = value === 'Discover' ? 'services' : `services?tab=${value === 'My requests' ? 'requests' : 'manage'}`;
+      router.push(value === 'Discover' ? '/services' : `/services?tab=${value === 'My requests' ? 'requests' : 'manage'}`);
     }} />
     {route.section === 'Discover' && <DiscoverServices />}
     {route.section === 'My requests' && <ServiceRequests key={String(route.received)} initial={route.received ? 'Received' : 'Sent'} revision={revision} />}

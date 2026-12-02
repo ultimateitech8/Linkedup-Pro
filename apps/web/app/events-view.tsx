@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CalendarDays, Check, Clock3, Download, Link2, MapPin, Plus, Search, UsersRound, Video } from 'lucide-react';
 import { Avatar, Dialog, Empty, FeedPost } from './components';
@@ -24,12 +25,6 @@ type EventDetail = {
 };
 type Modal = 'create' | 'edit' | 'discussion';
 const directoryTabs = ['Upcoming', 'My events', 'Invitations'];
-
-function selectedEvent() {
-  const [route, parameters] = window.location.hash.split('?');
-  const id = Number(new URLSearchParams(parameters).get('event'));
-  return route === '#events' && Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function eventDate(value: string) {
   return new Intl.DateTimeFormat(undefined, {
@@ -79,13 +74,15 @@ function EventCard({ event, open }: { event: EventInfo; open: (id: number) => vo
   </article>;
 }
 
-export function EventsView({ dashboard, action, showPerson, showReport }: {
-  dashboard: Dashboard; action: Action; showPerson: (id: string) => void; showReport: (id: number) => void;
+export function EventsView({ id: eventId, dashboard, action, showPerson, showReport }: {
+  id?: number; dashboard: Dashboard; action: Action; showPerson: (id: string) => void; showReport: (id: number) => void;
 }) {
   const [events, setEvents] = useState<EventInfo[] | null>(null);
-  const [id, setId] = useState<number | null>(null);
+  const id = eventId ?? null;
+  const router = useRouter();
+  const params = useSearchParams();
   const [detail, setDetail] = useState<EventDetail | null>(null);
-  const [directory, setDirectory] = useState('Upcoming');
+  const directory = params.get('tab') === 'mine' ? 'My events' : params.get('tab') === 'invitations' ? 'Invitations' : 'Upcoming';
   const [tab, setTab] = useState('Discussions');
   const [query, setQuery] = useState('');
   const [formatFilter, setFormatFilter] = useState('all');
@@ -113,17 +110,11 @@ export function EventsView({ dashboard, action, showPerson, showReport }: {
     }
   }, []);
   useEffect(() => {
-    const update = () => {
-      setId(selectedEvent());
-      setTab('Discussions');
-      setInvitee('');
-      setModal(null);
-      setShareNotice('');
-    };
-    update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
+    setTab('Discussions');
+    setInvitee('');
+    setModal(null);
+    setShareNotice('');
+  }, [id]);
   useEffect(() => {
     const controller = new AbortController();
     void load(id, controller.signal);
@@ -142,8 +133,7 @@ export function EventsView({ dashboard, action, showPerson, showReport }: {
   });
 
   function open(next: number | null) {
-    window.location.hash = next ? `events?event=${next}` : 'events';
-    window.scrollTo({ top: 0 });
+    router.push(next ? `/events/${next}` : '/events');
   }
 
   function show(next: Modal | null) {
@@ -154,7 +144,7 @@ export function EventsView({ dashboard, action, showPerson, showReport }: {
 
   const refreshAfter: Action = async (path, data, notice, method) => {
     const ok = await action(path, data, notice, method);
-    if (ok && selectedEvent() === id) await load(id);
+    if (ok && window.location.pathname === (id ? `/events/${id}` : '/events')) await load(id);
     return ok;
   };
 
@@ -188,7 +178,7 @@ export function EventsView({ dashboard, action, showPerson, showReport }: {
   }
 
   async function share() {
-    const url = new URL(`/#events?event=${id}`, window.location.origin).href;
+    const url = new URL(`/events/${id}`, window.location.origin).href;
     try {
       await navigator.clipboard.writeText(url);
       setShareNotice('Event link copied.');
@@ -303,7 +293,7 @@ export function EventsView({ dashboard, action, showPerson, showReport }: {
     content = <>
       <div className="page-intro"><div><h1>Events</h1><p>Find professional meetups, webinars, and conferences.</p></div>
         <button className="button primary" onClick={() => show('create')}><Plus size={18} /> Create an event</button></div>
-      <div className="group-tools event-tools"><FilterTabs values={directoryTabs} current={directory} change={setDirectory} />
+      <div className="group-tools event-tools"><FilterTabs values={directoryTabs} current={directory} change={(next) => router.push(next === 'My events' ? '/events?tab=mine' : next === 'Invitations' ? '/events?tab=invitations' : '/events', { scroll: false })} />
         <div className="event-filters"><label className="group-search"><Search size={18} /><span className="sr-only">Search events</span><input
           placeholder="Search events" value={query} onChange={(change) => setQuery(change.target.value)} /></label>
           <select aria-label="Event format" value={formatFilter} onChange={(change) => setFormatFilter(change.target.value)}>

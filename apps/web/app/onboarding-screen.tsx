@@ -12,10 +12,10 @@ const careerStages = {
   'between-jobs': 'Between jobs', 'starting-career': 'Starting my career'
 } as const;
 const goals = [
-  { id: 'jobs', label: 'Find a job', detail: 'Explore roles matched to your profile.', icon: BriefcaseBusiness, path: '/#jobs?tab=recommended' },
-  { id: 'hiring', label: 'Hire talent', detail: 'Set up a company page and start hiring.', icon: UserRoundPlus, path: '/#companies' },
-  { id: 'network', label: 'Grow my network', detail: 'Discover people to connect with.', icon: UsersRound, path: '/#network' },
-  { id: 'portfolio', label: 'Showcase my work', detail: 'Publish your first project on your profile.', icon: FolderOpen, path: '/#profile' }
+  { id: 'jobs', label: 'Find a job', detail: 'Explore roles matched to your profile.', icon: BriefcaseBusiness, path: '/jobs?tab=recommended' },
+  { id: 'hiring', label: 'Hire talent', detail: 'Set up a company page and start hiring.', icon: UserRoundPlus, path: '/companies' },
+  { id: 'network', label: 'Grow my network', detail: 'Discover people to connect with.', icon: UsersRound, path: '/network' },
+  { id: 'portfolio', label: 'Showcase my work', detail: 'Publish your first project on your profile.', icon: FolderOpen, path: '/profile' }
 ] as const;
 type Goal = typeof goals[number]['id'];
 type CareerStage = keyof typeof careerStages;
@@ -26,7 +26,7 @@ type Details = {
 type Progress = { status: OnboardingStatus; details: Details | null; goal: Goal | null };
 
 function destination(returnTo: string, goal?: Goal | null) {
-  return returnTo !== '/' ? returnTo : goals.find((option) => option.id === goal)?.path ?? '/';
+  return returnTo !== '/' ? returnTo : goals.find((option) => option.id === goal)?.path ?? '/feed';
 }
 
 function ProfessionalFields({ stage, saved }: { stage: CareerStage; saved?: Details }) {

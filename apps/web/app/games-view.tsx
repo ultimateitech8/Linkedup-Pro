@@ -1,5 +1,7 @@
 'use client';
 
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Clock3, Flame, Gamepad2, Medal, RefreshCw, Trophy } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
@@ -12,8 +14,7 @@ const tabs = { play: 'Play', stats: 'Stats', leaderboard: 'Leaderboard' } as con
 type Location = { game: GameId; tab: GameTab };
 type ShareToFeed = (text: string) => void;
 
-function readLocation(): Location {
-  const params = new URLSearchParams(window.location.hash.split('?')[1]);
+function readLocation(params: Pick<URLSearchParams,'get'>): Location {
   const tab = params.get('tab');
   return { game: params.get('game') === 'portfolio-mix' ? 'portfolio-mix' : 'handoff-order',
     tab: tab === 'stats' || tab === 'leaderboard' ? tab : 'play' };
@@ -97,19 +98,11 @@ function NetworkLeaderboard({ game, today, changed }: { game: Game; today: Today
 }
 
 export function GamesView({ shareToFeed }: { shareToFeed: ShareToFeed }) {
-  const [location, setLocation] = useState<Location>({ game: 'handoff-order', tab: 'play' });
+  const router = useRouter();
+  const location = readLocation(useSearchParams());
   const { snapshot, refresh } = useApiResource<Today>('games', undefined, true);
   const today = snapshot && 'data' in snapshot ? snapshot.data : undefined;
   const game = today?.games.find((entry) => entry.puzzle.game === location.game);
-  useEffect(() => {
-    const update = () => {
-      if (window.location.hash.split('?')[0] === '#games') setLocation(readLocation());
-    };
-    update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
-  }, []);
-
   return <div className="games-workspace">
     <header className="games-banner">
       <div><h1>Daily Games</h1><p>Solve a puzzle and compare scores with your connections.</p></div>
@@ -121,13 +114,13 @@ export function GamesView({ shareToFeed }: { shareToFeed: ShareToFeed }) {
 
     <div className="games-navigation">
       <nav className="games-picker" aria-label="Choose a puzzle">
-        {(Object.keys(gameNames) as GameId[]).map((id) => <a key={id} className="games-picker-link"
+        {(Object.keys(gameNames) as GameId[]).map((id) => <Link key={id} className="games-picker-link"
           href={gameHref(id, location.tab)} aria-current={location.game === id ? 'page' : undefined}
-        >{gameNames[id]}{today?.games.find(({ puzzle }) => puzzle.game === id)?.round.status === 'solved' && <Trophy size={16} aria-label="Solved today" />}</a>)}
+        >{gameNames[id]}{today?.games.find(({ puzzle }) => puzzle.game === id)?.round.status === 'solved' && <Trophy size={16} aria-label="Solved today" />}</Link>)}
       </nav>
       <FilterTabs values={Object.values(tabs)} current={tabs[location.tab]} change={(label) => {
         const tab = (Object.keys(tabs) as GameTab[]).find((key) => tabs[key] === label) ?? 'play';
-        window.location.hash = gameHref(location.game, tab);
+        router.push(gameHref(location.game, tab), { scroll: false });
       }} />
     </div>
 

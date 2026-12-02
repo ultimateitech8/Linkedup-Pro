@@ -1,14 +1,16 @@
-import { Body, Controller, Delete, Get, Param, Patch, PayloadTooLargeException, Post, Req, Res, StreamableFile, UploadedFiles,
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, PayloadTooLargeException, Post, Query, Req, Res, StreamableFile, UploadedFile, UploadedFiles,
   UseGuards, UseInterceptors } from '@nestjs/common';
-import { FileFieldsInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import {
   addCompanyUpdate, changeCompanyMembership, companyImage, createCompany, decideCompanyMembership, editCompany,
-  listCompanies, moderateCompanyUpdate, removeCompanyPage, saveCompanyPage, setFollow, viewCompany
+  companyDirectory, editCompanyPermissions, listCompanies, moderateCompanyUpdate, removeCompanyPage, saveCompanyPage, setFollow, viewCompany
 } from './companies.js';
 import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
+import { companyInterestedMembers, companyMessages, companyPhoto, companyProjectQueue, companyThreads, editCompanyLife,
+  pinCompanyUpdate, removeCompanyPhoto, reviewCompanyProject, sendCompanyMessage, setCompanyInterest, submitCompanyProject, uploadCompanyPhoto } from './company-workspace.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optional = (max: number) => z.string().trim().max(max).default('');
@@ -27,6 +29,11 @@ const companyFields = z.object({
   logoAction: z.enum(['keep','remove']).default('keep'), bannerAction: z.enum(['keep','remove']).default('keep')
 }).refine((fields) => Boolean(fields.ctaLabel) === Boolean(fields.ctaUrl), 'Provide both a button label and a link, or leave both blank.');
 const pageFields = z.object({ kind: z.enum(['Product','Showcase']), title: text(100), description: text(2000), url });
+const topics = z.enum(['Careers','Business']);
+const messageFields = z.object({ body: text(2000) });
+const directoryFields = z.object({ q: optional(120), industry: optional(80), location: optional(120), size: optional(40),
+  verified: z.literal('yes').optional().transform(Boolean), hiring: z.literal('yes').optional().transform(Boolean),
+  view: z.enum(['discover','following','managed']).default('discover'), offset: z.coerce.number().int().min(0).max(100_000).default(0) });
 type BrandFiles = { logo?: CoverUpload[]; banner?: CoverUpload[] };
 const branding = FileFieldsInterceptor([{ name: 'logo', maxCount: 1 }, { name: 'banner', maxCount: 1 }], {
   limits: { fileSize: coverMaxBytes + 1, fieldSize: 12_000, fields: 17, parts: 20, files: 2 }
@@ -46,6 +53,117 @@ export class CompaniesController {
   @Get()
   async list(@Req() request: Request) {
     return listCompanies((await requireUser(request)).id);
+  }
+
+  @Get('directory')
+  async directory(@Req() request: Request, @Query() query: unknown) {
+    return companyDirectory((await requireUser(request)).id,read(directoryFields,query));
+  }
+
+  @Patch(':id/life')
+  async life(@Req() request: Request,@Param('id') id: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { benefits, workPolicy, hiringProcess, employeeStories } = read(z.object({ benefits: optional(2000), workPolicy: optional(2000),
+      hiringProcess: optional(2000), employeeStories: optional(2400) }),body);
+    await editCompanyLife(read(positiveId,id),member.id,[benefits,workPolicy,hiringProcess,employeeStories]);
+    return { ok:true };
+  }
+
+  @Post(':id/life/photos')
+  @UseGuards(MemberUploadGuard)
+  @UseInterceptors(FileInterceptor('photo',{ limits:{ fileSize:coverMaxBytes+1, fields:1, files:1, parts:2 } }))
+  async uploadPhoto(@Req() request: Request,@Param('id') id: string,@Body('alt') alt: unknown,@UploadedFile() file?: CoverUpload) {
+    const member = await requireUser(request);
+    const photo = validateCover(file);
+    if (!photo) throw new BadRequestException('Choose a photo.');
+    await uploadCompanyPhoto(read(positiveId,id),member.id,photo,read(text(240),alt));
+    return { ok:true };
+  }
+
+  @Get(':id/life/photos/:photo')
+  async photo(@Req() request: Request,@Param('id') id: string,@Param('photo') photo: string,@Res({ passthrough:true }) response: Response) {
+    await requireUser(request);
+    const image = await companyPhoto(read(positiveId,id),read(positiveId,photo));
+    response.setHeader('X-Content-Type-Options','nosniff');
+    return new StreamableFile(image.content,{ type:image.mime });
+  }
+
+  @Delete(':id/life/photos/:photo')
+  async deletePhoto(@Req() request: Request,@Param('id') id: string,@Param('photo') photo: string) {
+    await removeCompanyPhoto(read(positiveId,id),read(positiveId,photo),(await requireUser(request)).id);
+    return { ok:true };
+  }
+
+  @Patch(':id/pinned-update')
+  async pin(@Req() request: Request,@Param('id') id: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { post } = read(z.object({ post:positiveId.nullable() }),body);
+    await pinCompanyUpdate(read(positiveId,id),member.id,post);
+    return { ok:true };
+  }
+
+  @Patch(':id/permissions/:member')
+  async permissions(@Req() request: Request,@Param('id') id: string,@Param('member') target: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { permissions } = read(z.object({ permissions:z.array(z.enum(['content','hiring','analytics'])).max(3) }),body);
+    return editCompanyPermissions(member.id,read(positiveId,id),read(text(128),target),[...new Set(permissions)]);
+  }
+
+  @Post(':id/interest')
+  async interest(@Req() request: Request,@Param('id') id: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { active } = read(z.object({ active:z.boolean() }),body);
+    await setCompanyInterest(read(positiveId,id),member.id,active);
+    return { ok:true };
+  }
+
+  @Get(':id/interest')
+  async interested(@Req() request: Request,@Param('id') id: string) {
+    return companyInterestedMembers(read(positiveId,id),(await requireUser(request)).id);
+  }
+
+  @Get(':id/team-projects')
+  async projectQueue(@Req() request: Request,@Param('id') id: string) {
+    return companyProjectQueue(read(positiveId,id),(await requireUser(request)).id);
+  }
+
+  @Post(':id/team-projects')
+  async submitProject(@Req() request: Request,@Param('id') id: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { project } = read(z.object({ project:positiveId }),body);
+    await submitCompanyProject(read(positiveId,id),project,member.id);
+    return { ok:true };
+  }
+
+  @Patch(':id/team-projects/:project')
+  async reviewProject(@Req() request: Request,@Param('id') id: string,@Param('project') project: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { approve, job } = read(z.object({ approve:z.boolean(), job:positiveId.nullable().optional() }),body);
+    await reviewCompanyProject(read(positiveId,id),read(positiveId,project),member.id,approve,job ?? null);
+    return { ok:true };
+  }
+
+  @Get(':id/inbox')
+  async inbox(@Req() request: Request,@Param('id') id: string) {
+    return companyThreads(read(positiveId,id),(await requireUser(request)).id);
+  }
+
+  @Get(':id/inbox/:thread')
+  async thread(@Req() request: Request,@Param('id') id: string,@Param('thread') thread: string) {
+    return companyMessages(read(positiveId,id),(await requireUser(request)).id,read(positiveId,thread));
+  }
+
+  @Post(':id/inbox')
+  async startThread(@Req() request: Request,@Param('id') id: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    const { topic, body: message } = read(messageFields.extend({ topic:topics }),body);
+    return sendCompanyMessage(read(positiveId,id),member.id,topic,null,message);
+  }
+
+  @Post(':id/inbox/:thread')
+  async reply(@Req() request: Request,@Param('id') id: string,@Param('thread') thread: string,@Body() body: unknown) {
+    const member = await requireUser(request);
+    return sendCompanyMessage(read(positiveId,id),member.id,null,read(positiveId,thread),read(messageFields,body).body);
   }
 
   @Post()

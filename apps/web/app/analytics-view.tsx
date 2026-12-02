@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useState, type ReactNode } from 'react';
 import { ChartNoAxesCombined, RefreshCw } from 'lucide-react';
 import { useApiResource } from './api-resource';
 import { CampaignReport, CompanyReport, HiringReport } from './analytics-business';
@@ -27,32 +29,23 @@ function Report<T extends { range: Range }>({ name, days, revision, render }: {
 }
 
 export function AnalyticsView() {
-  const [tab, setTab] = useState<ReportKey>('personal');
+  const router = useRouter();
+  const params = useSearchParams();
+  const tab = (Object.keys(reports) as ReportKey[]).find((key) => key === params.get('tab')) ?? 'personal';
+  const id = Number(params.get('company'));
+  const company = Number.isSafeInteger(id) && id > 0 ? id : undefined;
   const [days, setDays] = useState<AnalyticsDays>(30);
   const [revision, setRevision] = useState(0);
   const { snapshot: access } = useApiResource<Record<ReportKey, 'all' | 'companies' | 'none'>>('analytics/access', revision, true);
   const scope = access && 'data' in access ? access.data[tab] : 'none';
   const selectedDays = days === 90 && scope === 'none' ? 30 : days;
-  useEffect(() => {
-    const read = () => {
-      if (window.location.hash.split('?')[0] !== '#analytics') return;
-      const value = new URLSearchParams(window.location.hash.split('?')[1]).get('tab');
-      const key = (Object.keys(reports) as ReportKey[]).find((item) => item === value);
-      setTab(key ?? 'personal');
-      window.scrollTo({ top: 0 });
-    };
-    read();
-    window.addEventListener('hashchange', read);
-    return () => window.removeEventListener('hashchange', read);
-  }, []);
-
   return <div className="analytics-workspace">
     <header className="analytics-banner"><div><h1>Analytics</h1><p>See how members discover your work and engage with your business.</p></div>
       <ChartNoAxesCombined size={85} strokeWidth={1.2} aria-hidden="true" /></header>
     <div className="analytics-tools">
       <FilterTabs values={Object.values(reports)} current={reports[tab]} change={(label) => {
         const key = (Object.keys(reports) as ReportKey[]).find((item) => reports[item] === label);
-        window.location.hash = key === 'personal' ? 'analytics' : `analytics?tab=${key}`;
+        if (key) router.push(key === 'personal' ? '/analytics' : `/analytics?tab=${key}`);
       }} />
       <div className="analytics-range-tools">
         <label><span>Date range</span><select value={selectedDays} onChange={(event) => setDays(Number(event.target.value) as AnalyticsDays)}>
@@ -64,16 +57,17 @@ export function AnalyticsView() {
     {access && 'data' in access && scope === 'none' && <PlanNotice>This report includes up to 30 days. Select a plan with 90-day reporting for a longer view.</PlanNotice>}
     {access && 'error' in access && <p className="muted" role="status">Extended report access couldn’t be verified. Refresh to try again.</p>}
     {scope === 'companies' && selectedDays === 90 && <p className="muted">This report covers only the Premium Company Pages you manage.</p>}
+    {company && (tab==='companies' || tab==='hiring') && <Link className="text-link" href={`/companies/${company}`}>Back to company</Link>}
     {tab === 'personal' && <Report<PersonalAnalytics> name={tab} days={selectedDays} revision={revision} render={(data) => <PersonalReport report={data} />} />}
     {tab === 'companies' && <Report<{ range: Range; trackingSince: string; companies: CompanyActivity[] }> name={tab} days={selectedDays} revision={revision}
       render={(data) => <>
         {data.companies.length > 0 && data.range.from < data.trackingSince && <p className="analytics-meta">
           Dated tracking for company visits, update impressions, and new followers began on {shortDate(data.trackingSince)}.
         </p>}
-        <CompanyReport companies={data.companies} />
+        <CompanyReport companies={company ? data.companies.filter((entry) => entry.id===company) : data.companies} />
       </>} />}
     {tab === 'hiring' && <Report<{ range: Range; jobs: HiringActivity[] }> name={tab} days={selectedDays} revision={revision}
-      render={(data) => <HiringReport jobs={data.jobs} />} />}
+      render={(data) => <HiringReport jobs={company ? data.jobs.filter((job) => job.companyId===company) : data.jobs} />} />}
     {tab === 'campaigns' && <Report<{ range: Range; campaigns: CampaignActivity[] }> name={tab} days={selectedDays} revision={revision}
       render={(data) => <CampaignReport campaigns={data.campaigns} />} />}
   </div>;

@@ -1,5 +1,5 @@
 import { db, emailEnabled } from './database.js';
-import { managesCompany } from './company-access.js';
+import { companyCapability, managesCompany } from './company-access.js';
 
 // The viewer's member ID is the first parameter in these queries.
 const canReadGroup = `(post.group_id IS NULL OR EXISTS (
@@ -76,7 +76,7 @@ const postDetails = `
     (${canParticipate}) AS "canParticipate",(${canComment}) AS "canComment",
     CASE WHEN company.id IS NOT NULL THEN json_build_object('id',company.id,'name',company.name,
       'hasLogo',company.logo IS NOT NULL,'updatedAt',company.updated_at) END AS company,
-    ${followsCompany} AS "followsCompany",${managesCompany('post.company_id', '$1')} AS "canManageCompany",
+    ${followsCompany} AS "followsCompany",${companyCapability('post.company_id','$1','content')} AS "canManageCompany",
     json_build_object('id',u.id,'name',u.name,'image',u.image,'headline',COALESCE(p.headline,'')) AS author,
     EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=post.author_id) AS "followingAuthor",
     (SELECT count(*)::int FROM reactions r WHERE r.post_id=post.id) AS likes,
@@ -143,7 +143,8 @@ export function listEventPosts(viewer: string, event: number) {
 
 export function listCompanyPosts(viewer: string, company: number) {
   return db.query(`${postDetails} WHERE post.company_id=$2 AND ${visiblePosts}
-    ORDER BY post.created_at DESC LIMIT 60`, [viewer, company]);
+    ORDER BY (post.id=(SELECT pinned_post_id FROM professional_companies WHERE id=$2)) DESC NULLS LAST,
+      post.created_at DESC,post.id DESC LIMIT 60`, [viewer, company]);
 }
 
 export async function getFeedPost(viewer: string, id: number) {

@@ -123,9 +123,9 @@ export async function exportSalesCsv(userId: string, listId?: number) {
     ['Type', 'Name', 'Company', 'Headline or industry', 'Location', 'Stage', 'Follow-up (UTC)', 'Private notes', 'Company URL'],
     ...leads.filter((lead) => !list || list.leadIds.includes(lead.id)).map((lead) =>
       ['Lead', lead.name, lead.companyName, lead.headline, lead.location, lead.stage,
-        lead.followUpAt?.toISOString(), lead.notes, lead.companyId ? `${appOrigin}/#companies?company=${lead.companyId}` : '']),
+        lead.followUpAt?.toISOString(), lead.notes, lead.companyId ? `${appOrigin}/companies/${lead.companyId}` : '']),
     ...accounts.filter((account) => !list || list.accountIds.includes(account.id)).map((account) =>
-      ['Account', account.name, account.name, account.industry, account.headquarters, '', '', '', `${appOrigin}/#companies?company=${account.id}`])
+      ['Account', account.name, account.name, account.industry, account.headquarters, '', '', '', `${appOrigin}/companies/${account.id}`])
   ];
   return '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }

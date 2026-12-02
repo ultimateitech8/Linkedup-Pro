@@ -16,6 +16,6 @@ export type Catalog = { courses: Course[]; paths: LearningPath[] };
 export type Certificate = { id: string; courseId: number; title: string; recipient: string; instructor: string; completedAt: string };
 export type CertificateDetail = Certificate & { mine: boolean; onProfile: boolean };
 
-export const courseHref = (id: number) => '#learning?course=' + id;
-export const certificateHref = (id: string) => '#learning?certificate=' + id;
+export const courseHref = (id: number) => '/learning?course=' + id;
+export const certificateHref = (id: string) => '/learning?certificate=' + id;
 export const issueDate = (value: string) => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(value));

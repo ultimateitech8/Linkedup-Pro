@@ -5,8 +5,9 @@ import { positiveId, read, requireUser } from './access.js';
 import { managesJob } from './company-access.js';
 import { db } from './database.js';
 import { alertInput, candidateFilters, findCandidates, findJobs, jobFinderInput, jobListingInput, requireHiringJob, saveAlert,
-  suggestCandidateFilters } from './hiring.js';
+  savedJobs, suggestCandidateFilters } from './hiring.js';
 import { inboxMemberId } from './inbox.js';
+import { openJob } from './jobs-query.js';
 
 const managedApplication = `SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=$2 AND ${managesJob('$1')}`;
 const csvCell = (value: unknown) => {
@@ -20,6 +21,21 @@ export class HiringController {
   @Get('job-search')
   async search(@Req() request: Request, @Query() query: unknown) {
     return findJobs((await requireUser(request)).id,read(jobFinderInput,query));
+  }
+
+  @Get('job-search/companies')
+  async searchCompanies(@Req() request: Request, @Query('q') query: unknown) {
+    await requireUser(request);
+    const name = read(z.string().trim().max(120).default(''),query);
+    const { rows } = await db.query(`SELECT c.id,c.name FROM professional_companies c
+      WHERE strpos(lower(c.name),lower($1))>0 AND EXISTS(SELECT 1 FROM jobs j WHERE j.company_id=c.id AND ${openJob})
+      ORDER BY lower(c.name),c.id LIMIT 20`, [name]);
+    return rows;
+  }
+
+  @Get('saved-jobs')
+  async bookmarks(@Req() request: Request, @Query('after') after: unknown) {
+    return savedJobs((await requireUser(request)).id,read(positiveId.optional(),after));
   }
 
   @Get('job-alerts')
