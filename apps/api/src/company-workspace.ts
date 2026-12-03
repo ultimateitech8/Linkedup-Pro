@@ -1,25 +1,35 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { companyCapability } from './company-access.js';
+import { jobDeadlineReached, openJob } from './jobs-query.js';
 import { db } from './database.js';
 import { eligibleMember } from './network.js';
 import type { Cover } from './publication-cover.js';
 import { notifyMember } from './realtime.js';
 
-export const companyProjectFields = 'p.id,p.title,p.contribution,p.url,u.id AS "memberId",u.name,v.name AS verifier,open_job.id AS "jobId"';
-export const companyProjectTables = `FROM company_projects link JOIN projects p ON p.id=link.project_id
+const companyProjectFields = `p.id,p.title,p.contribution,p.url,u.id AS "memberId",u.name,v.name AS verifier,
+  open_job.id AS "jobId",open_job.title AS "jobTitle"`;
+const companyProjectTables = (publicOnly = false) => `FROM company_projects link JOIN projects p ON p.id=link.project_id
   JOIN "user" u ON u.id=p.owner_id JOIN "user" v ON v.id=p.verifier_id
-  LEFT JOIN jobs open_job ON open_job.id=link.job_id AND open_job.company_id=link.company_id AND NOT open_job.closed AND open_job.moderation_hidden_at IS NULL`;
-export const visibleCompanyProject = `link.approved AND p.is_public AND p.verified_at IS NOT NULL AND ${eligibleMember('u')} AND ${eligibleMember('v')}`;
+  LEFT JOIN jobs open_job ON open_job.id=link.job_id AND open_job.company_id=link.company_id AND NOT open_job.closed
+    AND open_job.moderation_hidden_at IS NULL AND NOT COALESCE(${jobDeadlineReached('open_job')},false)${publicOnly ? ' AND open_job.publicly_listed' : ''}`;
+const visibleCompanyProject = `link.approved AND p.is_public AND p.verified_at IS NOT NULL AND ${eligibleMember('u')} AND ${eligibleMember('v')}`;
+const publicCompanyOnly = `EXISTS(SELECT 1 FROM professional_companies c WHERE c.id=link.company_id AND c.publicly_listed)`;
 
-export async function companyExtras(id: number, member: string) {
-  const [life, photos, projects, interest, response] = await Promise.all([
-    db.query(`SELECT benefits,work_policy AS "workPolicy",hiring_process AS "hiringProcess",employee_stories AS "employeeStories",
-      pinned_post_id AS "pinnedPostId" FROM professional_companies WHERE id=$1`,[id]),
-    db.query('SELECT id,alt FROM company_life_photos WHERE company_id=$1 ORDER BY id DESC',[id]),
-    db.query(`SELECT ${companyProjectFields} ${companyProjectTables} WHERE link.company_id=$1 AND ${visibleCompanyProject}
-      ORDER BY p.verified_at DESC,p.id DESC LIMIT 24`,[id]),
-    db.query('SELECT 1 FROM company_interest WHERE company_id=$1 AND user_id=$2',[id,member]),
-    db.query(`WITH first_response AS (
+export async function companyPageProjects(id: number, publicOnly = false) {
+  return (await db.query(`SELECT ${companyProjectFields} ${companyProjectTables(publicOnly)}
+    WHERE link.company_id=$1 AND ${visibleCompanyProject} AND (NOT $2 OR ${publicCompanyOnly})
+    ORDER BY p.verified_at DESC,p.id DESC LIMIT 24`, [id,publicOnly])).rows;
+}
+
+export async function companyJobProjects(jobId: number, publicOnly = false) {
+  return (await db.query(`SELECT ${companyProjectFields} ${companyProjectTables(publicOnly)}
+    JOIN jobs listing ON listing.id=link.job_id AND listing.company_id=link.company_id
+    WHERE link.job_id=$1 AND ${visibleCompanyProject} AND (NOT $2 OR (open_job.id IS NOT NULL AND ${publicCompanyOnly}))
+    ORDER BY p.verified_at DESC,p.id DESC LIMIT 6`, [jobId,publicOnly])).rows;
+}
+
+export async function companyResponseHistory(id: number) {
+  const { rows: [history] } = await db.query<{ sampleSize: number; responseRate: number; medianHours: number | null }>(`WITH first_response AS (
       SELECT a.created_at,(SELECT min(e.created_at) FROM application_events e WHERE e.application_id=a.id
         AND e.status NOT IN ('Submitted','Role closed')) AS responded
       FROM applications a JOIN jobs j ON j.id=a.job_id
@@ -28,9 +38,20 @@ export async function companyExtras(id: number, member: string) {
     SELECT count(*)::int AS "sampleSize",round(100.0*count(responded)/NULLIF(count(*),0))::int AS "responseRate",
       CASE WHEN count(responded)>=5 THEN round((percentile_cont(.5) WITHIN GROUP
         (ORDER BY EXTRACT(epoch FROM responded-created_at)/3600))::numeric)::int END AS "medianHours"
-    FROM first_response HAVING count(*)>=10`,[id])
+    FROM first_response HAVING count(*)>=10`,[id]);
+  return history ?? null;
+}
+
+export async function companyExtras(id: number, member: string) {
+  const [life, photos, projects, interest, response] = await Promise.all([
+    db.query(`SELECT benefits,work_policy AS "workPolicy",hiring_process AS "hiringProcess",employee_stories AS "employeeStories",
+      pinned_post_id AS "pinnedPostId" FROM professional_companies WHERE id=$1`,[id]),
+    db.query('SELECT id,alt FROM company_life_photos WHERE company_id=$1 ORDER BY id DESC',[id]),
+    companyPageProjects(id),
+    db.query('SELECT 1 FROM company_interest WHERE company_id=$1 AND user_id=$2',[id,member]),
+    companyResponseHistory(id)
   ]);
-  return { life: life.rows[0], photos: photos.rows, teamProjects: projects.rows, interested: !!interest.rowCount, response: response.rows[0] ?? null };
+  return { life: life.rows[0], photos: photos.rows, teamProjects: projects, interested: !!interest.rowCount, response };
 }
 
 export async function editCompanyLife(id: number, member: string, fields: string[]) {
@@ -105,7 +126,7 @@ export async function submitCompanyProject(id: number, project: number, member: 
 }
 
 export async function companyProjectQueue(id: number, viewer: string) {
-  return (await db.query(`SELECT ${companyProjectFields},link.approved ${companyProjectTables} WHERE link.company_id=$1
+  return (await db.query(`SELECT ${companyProjectFields},link.approved ${companyProjectTables()} WHERE link.company_id=$1
     AND ${companyCapability('link.company_id','$2','content')} AND p.is_public AND p.verified_at IS NOT NULL
     ORDER BY link.approved,p.id DESC LIMIT 50`,[id,viewer])).rows;
 }
@@ -114,7 +135,7 @@ export async function reviewCompanyProject(id: number, project: number, viewer: 
   const result = approve ? await db.query(`UPDATE company_projects link SET approved=true,job_id=$4
     WHERE link.company_id=$1 AND link.project_id=$2 AND ${companyCapability('link.company_id','$3','content')}
     AND ($4::int IS NULL OR EXISTS(SELECT 1 FROM jobs j WHERE j.id=$4 AND j.company_id=link.company_id
-      AND NOT j.closed AND j.moderation_hidden_at IS NULL))`,[id,project,viewer,job])
+      AND ${openJob}))`,[id,project,viewer,job])
     : await db.query(`DELETE FROM company_projects link WHERE link.company_id=$1 AND link.project_id=$2
       AND (${companyCapability('link.company_id','$3','content')} OR EXISTS(SELECT 1 FROM projects p WHERE p.id=link.project_id AND p.owner_id=$3))`,[id,project,viewer]);
   if (!result.rowCount) throw new NotFoundException('This project or listing is unavailable.');
@@ -123,12 +144,14 @@ export async function reviewCompanyProject(id: number, project: number, viewer: 
 const inboxPermission = `((thread.topic='Careers' AND ${companyCapability('thread.company_id','$2','hiring')})
   OR (thread.topic='Business' AND ${companyCapability('thread.company_id','$2','content')}))`;
 
-export async function companyThreads(id: number, member: string) {
+export async function companyThreads(id: number, member: string, scope?: 'personal' | 'company') {
   return (await db.query(`SELECT thread.id,thread.topic,u.name AS member,(thread.member_id=$2) AS own,
       last_message.body AS preview,last_message.created_at AS "updatedAt"
     FROM company_threads thread JOIN "user" u ON u.id=thread.member_id
     JOIN LATERAL (SELECT body,created_at FROM company_messages WHERE thread_id=thread.id ORDER BY id DESC LIMIT 1) last_message ON true
-    WHERE thread.company_id=$1 AND (thread.member_id=$2 OR ${inboxPermission}) ORDER BY last_message.created_at DESC,thread.id DESC LIMIT 100`,[id,member])).rows;
+    WHERE thread.company_id=$1 AND ((thread.member_id=$2 AND $3 IS DISTINCT FROM 'company')
+      OR (thread.member_id<>$2 AND $3 IS DISTINCT FROM 'personal' AND ${inboxPermission}))
+    ORDER BY last_message.created_at DESC,thread.id DESC LIMIT 100`,[id,member,scope ?? null])).rows;
 }
 
 export async function companyMessages(id: number, member: string, thread: number) {
@@ -155,7 +178,8 @@ export async function sendCompanyMessage(id: number, member: string, topic: stri
     if (!target) throw new NotFoundException('This conversation is unavailable.');
     await client.query('INSERT INTO company_messages(thread_id,author_id,as_company,body) VALUES($1,$2,$3,$4)',[selected,member,!target.own,body]);
     const notices = await client.query<{user_id: string}>(`INSERT INTO notifications(user_id,message,category,company_id)
-      SELECT u.id,CASE WHEN $3 THEN 'New ' || lower($5) || ' enquiry for ' || c.name ELSE c.name || ' replied to your enquiry' END,'Company inbox',c.id
+      SELECT u.id,CASE WHEN $3 THEN 'New ' || lower($5) || ' enquiry for ' || c.name ELSE c.name || ' replied to your enquiry' END,
+        CASE WHEN $3 THEN 'Company inbox' ELSE 'Company message' END,c.id
       FROM professional_companies c JOIN "user" u ON ($3 AND u.id<>$2 AND ${companyCapability('c.id','u.id',target.topic === 'Careers' ? 'hiring' : 'content')})
         OR (NOT $3 AND u.id=$4) WHERE c.id=$1 RETURNING user_id`,[id,member,target.own,target.memberId,target.topic]);
     await client.query('COMMIT');

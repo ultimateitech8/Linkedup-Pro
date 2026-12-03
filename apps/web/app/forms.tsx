@@ -35,6 +35,9 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
   const [loadedJob, setLoadedJob] = useState<Job | null>(null);
   const [jobError, setJobError] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
+  const profileField = modal.kind === 'profile' ? modal.focus : undefined;
+  const profileFocus = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
+  function setProfileFocus(field: HTMLInputElement | HTMLTextAreaElement | null) { profileFocus.current = field; }
   const me = dashboard.me;
   const jobId = modal.kind === 'editJob' ? modal.id : null;
   const dashboardJob = dashboard.jobs.find((item) => item.id === jobId);
@@ -88,6 +91,7 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
     if (modal.kind === 'project') fields.isPublic = fields.visibility === 'public';
     if (modal.kind === 'newJob' || modal.kind === 'editJob') {
       fields.screeningQuestions = form.getAll('screeningQuestion');
+      fields.interviewStages = String(form.get('interviewStages') ?? '').split(/\r?\n/).map((stage) => stage.trim()).filter(Boolean);
       fields.salaryMin = fields.salaryMin === '' ? null : Number(fields.salaryMin);
       fields.requiredSkills = splitSkills(form.get('requiredSkills'));
       fields.publiclyListed = form.has('publiclyListed');
@@ -155,18 +159,21 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
   if (job && (!job.canManage || job.closed)) return <Dialog title={titles.editJob} close={close} error="This listing is unavailable for editing.">{null}</Dialog>;
   const label = modal.kind === 'editJob' ? 'Save listing' : modal.kind === 'report' ? 'Submit report' :
     modal.kind in forms ? forms[modal.kind as keyof typeof forms].submit : '';
-  return <Dialog title={titles[modal.kind]} close={close} error={error}>
+  return <Dialog title={titles[modal.kind]} close={close} error={error} initialFocus={profileField ? profileFocus : undefined}>
     <form className="field-form" ref={formRef} onSubmit={submit}>
       {modal.kind === 'profile' && <>
-        <label>Full name<input autoFocus name="name" defaultValue={me.name} required maxLength={100} /></label>
-        <label>Headline<input name="headline" defaultValue={me.headline} placeholder="Your role or area of expertise" maxLength={140} /></label>
+        <label>Full name<input autoFocus={!profileField} name="name" defaultValue={me.name} required maxLength={100} /></label>
+        <label>Headline<input ref={profileField === 'headline' ? setProfileFocus : undefined}
+          name="headline" defaultValue={me.headline} placeholder="Your role or area of expertise" maxLength={140} /></label>
         {me.aiAvailable && <InlineAiDraft task="headline" label="Suggest a headline" context={() => draftContext([['headline','Current headline'],['skills','Skills'],['about','About']])}
           apply={(value) => applyDraft('headline', value)} />}
         <label>Location<input name="location" defaultValue={me.location} maxLength={100} /></label>
-        <label>About<textarea name="about" defaultValue={me.about} rows={3} maxLength={2000} /></label>
+        <label>About<textarea ref={profileField === 'about' ? setProfileFocus : undefined}
+          name="about" defaultValue={me.about} rows={3} maxLength={2000} /></label>
         {me.aiAvailable && <InlineAiDraft task="profile" label="Draft profile summary" context={() => draftContext([['headline','Headline'],['skills','Skills'],['about','Current summary']])}
           apply={(value) => applyDraft('about', value)} />}
-        <label>Skills<input name="skills" defaultValue={me.skills.join(', ')} placeholder="Separate skills with commas" /></label>
+        <label>Skills<input ref={profileField === 'skills' ? setProfileFocus : undefined}
+          name="skills" defaultValue={me.skills.join(', ')} placeholder="Separate skills with commas" /></label>
       </>}
       {modal.kind === 'project' && <>
         <label>Project title<input autoFocus name="title" placeholder="e.g. Field Notes research library" required maxLength={100} /></label>

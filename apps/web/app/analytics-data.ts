@@ -1,3 +1,5 @@
+import type { CompanyJobAttribution } from './public-data';
+
 export const dateRanges = [7, 30, 90] as const;
 export type AnalyticsDays = typeof dateRanges[number];
 export type Range = { from: string; through: string };
@@ -22,7 +24,12 @@ export type CompanyActivity = {
   id: number; name: string; industry: string; size: string; headquarters: string; views: number; visitors: number;
   followers: number; newFollowers: number; updates: number; updateImpressions: number; teamSize: number;
   openJobs: number; newJobs: number; locations: { location: string; followers: number }[];
+  hiringTraffic: HiringTraffic;
 };
+
+export type HiringTrafficRow = { source: CompanyJobAttribution['source']; viewers: number; applications: number };
+export type HiringTraffic = { jobVisitors: number; applications: number; channels: HiringTrafficRow[];
+  items: (HiringTrafficRow & { itemId: number; label: string })[] };
 
 export type HiringActivity = {
   id: number; title: string; company: string; companyId: number | null; closed: boolean; received: number; submitted: number;

@@ -13,7 +13,7 @@ import { serviceRequestHref } from './service-data';
 import { usePostImpression } from './analytics-events';
 import { useApiResource } from './api-resource';
 import { FeedContent, FeedPostMedia, FeedText } from './feed-content';
-import { jobPageHref, signInHref, type JobPageSource } from './public-data';
+import { companyJobHref, jobPageHref, signInHref, type CompanyJobAttribution, type JobPageSource } from './public-data';
 
 export const workspaceLinks = [
   { id: 'home', label: 'Home feed', Icon: House },
@@ -193,9 +193,10 @@ function EditFeedPost({ post, action, close }: { post: Post; action: Action; clo
   </Dialog>;
 }
 
-export function FeedPost({ post, dashboard, action, showPerson, showReport, hideDiscussion, showContext, openJob, trackAnalytics = false }: {
+export function FeedPost({ post, dashboard, action, showPerson, showReport, hideDiscussion, showContext, openJob, trackAnalytics = false, companyManagement = true }: {
   post: Post; dashboard: Dashboard; action: Action; showPerson: (id: string) => void;
   showReport: (id: number) => void; hideDiscussion?: (id: number) => void; showContext?: boolean; trackAnalytics?: boolean; openJob?: (id: number) => void;
+  companyManagement?: boolean;
 }) {
   const router = useRouter();
   const [comments, setComments] = useState(false);
@@ -217,7 +218,8 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
   const canParticipate = post.canParticipate !== false;
   const canComment = post.canComment ?? canParticipate;
   const impression = usePostImpression(post.id, dashboard.me.id, trackAnalytics && post.author.id !== dashboard.me.id && !post.canManageCompany);
-  const canDelete = post.company ? post.canManageCompany : post.author.id === dashboard.me.id;
+  const canManageCompany = post.company && post.canManageCompany;
+  const canDelete = post.company ? canManageCompany && companyManagement : post.author.id === dashboard.me.id;
   const collaborators = post.collaborators ?? [];
   const personal = !post.company && !post.groupId && !post.eventId;
   const companyId = post.company?.id;
@@ -437,20 +439,20 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
           {personal && canDelete && <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open'); setEditing(true);
           }}><Pencil size={16} /> Edit post</button>}
-          {companyId && post.canManageCompany && <button onClick={(event) => {
+          {companyId && canManageCompany && companyManagement && <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
             router.push(`/advertising?new=1&company=${companyId}&post=${post.id}`);
           }}><Megaphone size={16} /> Promote update</button>}
-          {!canDelete && <button onClick={(event) => {
+          {!canDelete && !canManageCompany && <button onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
             void action(`posts/${post.id}/dismiss`, {}, 'Post hidden from your feed');
           }}><EyeOff size={16} /> Not interested</button>}
           {canDelete ? <button onClick={() => action(`posts/${post.id}`, undefined, 'Post deleted', 'DELETE')}><Trash2 size={16} /> Delete post</button> :
-            <button onClick={(event) => {
+            !canManageCompany && <button onClick={(event) => {
               event.currentTarget.closest('details')?.removeAttribute('open');
               showReport(post.id);
             }}><Flag size={16} /> Report post</button>}
-          {post.collaborationInvites?.map((invitation) => <button key={invitation.id} onClick={(event) => {
+          {(!post.company || companyManagement) && post.collaborationInvites?.map((invitation) => <button key={invitation.id} onClick={(event) => {
             event.currentTarget.closest('details')?.removeAttribute('open');
             void action(`collaborations/${invitation.id}`, { action: 'remove' },
               invitation.status === 'pending' ? 'Collaboration invitation withdrawn' : 'Collaborator removed');
@@ -675,7 +677,7 @@ type DiscoveryNews = { id: number; title: string; source: string; summary: strin
 type DiscoverySidebar = {
   news: DiscoveryNews[]; newsError: string | null;
   trending: { hashtag: string; category: string; posts: number }[];
-  challenges: { id: 'handoff-order' | 'portfolio-mix'; title: string; category: string;
+  challenges: { id: 'case-of-the-day' | 'circuit-shift'; title: string; category: string;
     status: 'playing' | 'solved' | 'failed'; attempts: number; streak: number }[];
   challengeDay: string;
 };
@@ -808,16 +810,19 @@ export function ProjectItem({ project }: { project: Project }) {
     </div></article>;
 }
 
-export function JobListItem({ job, application, from, save, saving }: {
-  job: Job; application?: Dashboard['applications'][number]; from?: JobPageSource; save: () => void; saving?: boolean;
+export function JobListItem({ job, application, from, companySource, save, saving }: {
+  job: Job; application?: Dashboard['applications'][number]; from?: JobPageSource; companySource?: CompanyJobAttribution;
+  save: () => void; saving?: boolean;
 }) {
+  const closed = job.closed || job.deadlinePassed;
   return <article className="card job-card job-link-card">
     <div className="job-card-top"><div className="job-title"><Company job={job} size="large" />
-      <div><h3><Link className="job-card-link" prefetch={false} href={jobPageHref(job.id, from)}>{job.title}</Link></h3><small>{job.company}</small></div></div>
+      <div><h3><Link className="job-card-link" prefetch={false} href={companySource ? companyJobHref(job.id,companySource) : jobPageHref(job.id, from)}>{job.title}</Link></h3><small>{job.company}</small></div></div>
       <button type="button" className="icon-btn" aria-pressed={job.saved} aria-label={job.saved ? 'Remove saved job' : 'Save job'}
-        disabled={saving || (job.closed && !job.saved)} onClick={save}><Bookmark size={20} fill={job.saved ? 'currentColor' : 'none'} /></button>
+        disabled={saving || (closed && !job.saved)} onClick={save}><Bookmark size={20} fill={job.saved ? 'currentColor' : 'none'} /></button>
     </div>
-    <div className="job-tags"><span><MapPin size={15} /> {job.location}</span><span>{job.workMode}</span><span>{job.employmentType}</span>{job.closed && <span>Closed</span>}</div>
+    <div className="job-tags"><span><MapPin size={15} /> {job.location}</span><span>{job.workMode}</span><span>{job.employmentType}</span>
+      {closed ? <span>Closed</span> : job.applicationDeadline && <span>Apply by {day(job.applicationDeadline)}</span>}</div>
     <div className="job-card-foot"><strong>{job.salary}</strong><span>{application?.timeline[0]?.status ||
       (job.matchedSkills ? `${job.matchedSkills} matching ${job.matchedSkills===1 ? 'skill' : 'skills'}` : ago(job.createdAt))}</span></div>
   </article>;
@@ -833,11 +838,15 @@ export function Notifications({ dashboard, action, go }: { dashboard: Dashboard;
   const router = useRouter();
   const unread = dashboard.notifications.filter((notice) => !notice.seen).length;
   function openNotice(notice: Dashboard['notifications'][number]) {
+    if (notice.splitClueMatchId) return void router.push(`/games?game=split-clues&match=${notice.splitClueMatchId}`);
     if (notice.postId) return void (router.push(`/feed?post=${notice.postId}`));
     if (notice.threadId) return void (router.push(`/messages?thread=${notice.threadId}`));
     if (notice.jobId) return void (router.push(`/jobs/${notice.jobId}`));
     if (notice.articleId) return void (router.push(`/publications?article=${notice.articleId}`));
-    if (notice.companyId) return void (router.push(`/companies/${notice.companyId}${notice.category==='Company inbox' ? '?tab=inbox' : ''}`));
+    if (notice.companyId) {
+      const tab = notice.category === 'Company inbox' ? '?tab=inbox' : notice.category === 'Company message' ? '?tab=messages' : '';
+      return void router.push(`/companies/${notice.companyId}${tab}`);
+    }
     if (notice.serviceRequestId) return void (router.push(serviceRequestHref(notice.serviceRequestId)));
     if (notice.category === 'Sales') return void (router.push('/sales?tab=pipeline&view=due'));
     if (notice.category === 'Network' && notice.networkSection) return void (router.push(`/network?tab=${notice.networkSection}`));

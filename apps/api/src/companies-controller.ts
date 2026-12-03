@@ -11,6 +11,7 @@ import {
 import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
 import { companyInterestedMembers, companyMessages, companyPhoto, companyProjectQueue, companyThreads, editCompanyLife,
   pinCompanyUpdate, removeCompanyPhoto, reviewCompanyProject, sendCompanyMessage, setCompanyInterest, submitCompanyProject, uploadCompanyPhoto } from './company-workspace.js';
+import { companyClaimStatus, confirmCompanyClaim, startCompanyClaim } from './company-ownership.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optional = (max: number) => z.string().trim().max(max).default('');
@@ -24,6 +25,7 @@ const companyFields = z.object({
     .pipe(z.array(z.string().max(120)).max(12)),
   workplace: z.enum(['On-site','Hybrid','Remote','Varies by role']), website: url, culture: optional(3000),
   ctaLabel: optional(40), ctaUrl: url,
+  tagline: z.string().trim().max(120).optional(),
   logoAlt: optional(240), bannerAlt: optional(240),
   publiclyListed: z.union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')]).optional(),
   logoAction: z.enum(['keep','remove']).default('keep'), bannerAction: z.enum(['keep','remove']).default('keep')
@@ -36,7 +38,7 @@ const directoryFields = z.object({ q: optional(120), industry: optional(80), loc
   view: z.enum(['discover','following','managed']).default('discover'), offset: z.coerce.number().int().min(0).max(100_000).default(0) });
 type BrandFiles = { logo?: CoverUpload[]; banner?: CoverUpload[] };
 const branding = FileFieldsInterceptor([{ name: 'logo', maxCount: 1 }, { name: 'banner', maxCount: 1 }], {
-  limits: { fileSize: coverMaxBytes + 1, fieldSize: 12_000, fields: 17, parts: 20, files: 2 }
+  limits: { fileSize: coverMaxBytes + 1, fieldSize: 12_000, fields: 18, parts: 21, files: 2 }
 });
 
 function companyInput(body: unknown, files?: BrandFiles) {
@@ -58,6 +60,23 @@ export class CompaniesController {
   @Get('directory')
   async directory(@Req() request: Request, @Query() query: unknown) {
     return companyDirectory((await requireUser(request)).id,read(directoryFields,query));
+  }
+
+  @Get(':id/ownership-claim')
+  async ownershipClaim(@Req() request: Request, @Param('id') id: string) {
+    return companyClaimStatus(read(positiveId,id),(await requireUser(request)).id);
+  }
+
+  @Post(':id/ownership-claim')
+  async startClaim(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const member = await requireUser(request);
+    const { website: officialWebsite, explanation } = read(z.object({ website: url, explanation: z.string().trim().min(10).max(1500) }),body);
+    return startCompanyClaim(read(positiveId,id),member.id,officialWebsite,explanation);
+  }
+
+  @Post(':id/ownership-claim/confirm')
+  async confirmClaim(@Req() request: Request, @Param('id') id: string) {
+    return confirmCompanyClaim(read(positiveId,id),(await requireUser(request)).id);
   }
 
   @Patch(':id/life')
@@ -144,8 +163,9 @@ export class CompaniesController {
   }
 
   @Get(':id/inbox')
-  async inbox(@Req() request: Request,@Param('id') id: string) {
-    return companyThreads(read(positiveId,id),(await requireUser(request)).id);
+  async inbox(@Req() request: Request,@Param('id') id: string,@Query('scope') scope: unknown) {
+    return companyThreads(read(positiveId,id),(await requireUser(request)).id,
+      read(z.enum(['personal','company']).optional(),scope));
   }
 
   @Get(':id/inbox/:thread')
@@ -220,8 +240,8 @@ export class CompaniesController {
   @Post(':id/updates')
   async update(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
-    const fields = read(z.object({ body: text(3000), notifyEmployees: z.boolean().default(false) }), body);
-    await addCompanyUpdate(user.id, read(positiveId, id), fields.body, fields.notifyEmployees);
+    const fields = read(z.object({ body: text(3000), notifyEmployees: z.boolean().default(false), jobId: positiveId.optional() }), body);
+    await addCompanyUpdate(user.id, read(positiveId, id), fields.body, fields.notifyEmployees, fields.jobId);
     return { ok: true };
   }
 

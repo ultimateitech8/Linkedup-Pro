@@ -7,22 +7,27 @@ import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { db } from './database.js';
 import { platformStaff } from './platform-admin.js';
 import {
-  createGroupThread, directThread, emojis, getInboxFile, inboxFile, inboxList, inboxMemberId, inboxPeople, messageInput,
-  readThread, sendInboxMessage, updateInbox, updateMessage
+  createGroupThread, directThread, emojis, getInboxFile, inboxFile, inboxList, inboxMemberId, inboxPeople, inboxRequestCount, messageInput,
+  inboxDetails, inboxUnreadCount, readThread, sendInboxMessage, updateInbox, updateMessage
 } from './inbox.js';
 import { memberAccess } from './entitlements.js';
 import { resumeDisposition, resumeMaxBytes, type ResumeUpload } from './resume.js';
 
 const search = z.string().trim().max(120).default('');
 const threadList = z.object({ view: z.enum(['focused','requests','archived']).default('focused'), q: search });
-const messageList = z.object({ before: positiveId.optional(), q: search });
+const messageList = z.object({ before: positiveId.optional(), q: search, around: positiveId.optional() })
+  .refine((fields) => !fields.around || (!fields.before && !fields.q), 'Open the original message without search filters.');
+const detailList = z.object({ view: z.enum(['pinned','files','links']), before: positiveId.optional() });
 const threadChange = z.object({
   archived: z.boolean().optional(), muted: z.boolean().optional(), readThrough: positiveId.optional(),
-  request: z.enum(['accepted','declined']).optional(), typing: z.boolean().optional()
+  request: z.enum(['accepted','declined']).optional(), typing: z.boolean().optional(), pinned: z.boolean().optional(),
+  markUnread: z.literal(true).optional(), clearUnreadAt: z.iso.datetime().optional(),
+  followUpAt: z.iso.datetime().nullable().optional()
 });
 const messageChange = z.union([
   z.object({ body: z.string().trim().max(3000) }).strict(),
   z.object({ emoji: z.enum(emojis).nullable() }).strict(),
+  z.object({ pinned: z.boolean() }).strict(),
   z.object({ reason: z.enum(['Spam','Harassment','Fraud or impersonation','Other']) }).strict()
 ]);
 
@@ -50,6 +55,16 @@ export class InboxController {
     return inboxPeople((await requireUser(request)).id,read(search,q));
   }
 
+  @Get('inbox/request-count')
+  async requestCount(@Req() request: Request) {
+    return inboxRequestCount((await requireUser(request)).id);
+  }
+
+  @Get('inbox/unread-count')
+  async unreadCount(@Req() request: Request) {
+    return inboxUnreadCount((await requireUser(request)).id);
+  }
+
   @Post('inbox/direct')
   async direct(@Req() request: Request, @Body() body: unknown) {
     const user = await requireUser(request);
@@ -69,8 +84,15 @@ export class InboxController {
   @Get('inbox/threads/:id')
   async thread(@Req() request: Request, @Param('id') id: string, @Query() query: unknown) {
     const user = await requireUser(request);
-    const { before, q } = read(messageList,query);
-    return readThread(user.id,read(positiveId,id),before,q);
+    const { before, q, around } = read(messageList,query);
+    return readThread(user.id,read(positiveId,id),before,q,around);
+  }
+
+  @Get('inbox/threads/:id/details')
+  async details(@Req() request: Request, @Param('id') id: string, @Query() query: unknown) {
+    const user = await requireUser(request);
+    const { view, before } = read(detailList,query);
+    return inboxDetails(user.id,read(positiveId,id),view,before);
   }
 
   @Patch('inbox/threads/:id')
@@ -81,7 +103,7 @@ export class InboxController {
 
   @Post('inbox/threads/:id/messages')
   @UseGuards(MemberUploadGuard)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: resumeMaxBytes + 1, fieldSize: 16384, fields: 2, files: 1, parts: 4 } }))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: resumeMaxBytes + 1, fieldSize: 16384, fields: 3, files: 1, parts: 5 } }))
   async send(@Req() request: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFile() file?: ResumeUpload) {
     const user = await requireUser(request);
     return sendInboxMessage(user,read(positiveId,id),read(messageInput,body ?? {}),file ? inboxFile(file) : undefined);

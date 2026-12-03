@@ -1,8 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import './database.js';
+import { caseForDay, type CasePuzzle } from './game-cases.js';
+import { makeCircuit, type CircuitPuzzle } from './game-circuit.js';
 
-export const gameIds = ['handoff-order', 'portfolio-mix'] as const;
+export const gameIds = ['case-of-the-day', 'circuit-shift', 'handoff-order', 'portfolio-mix'] as const;
 export type GameId = typeof gameIds[number];
 export const attemptLimit = 5;
 
@@ -16,8 +18,8 @@ type HandoffPuzzle = { game: 'handoff-order'; briefing: string; cards: { id: str
 type Proposal = { id: string; title: string; impact: number; effort: number };
 type Group = { name: string; proposals: Proposal[] };
 type MixPuzzle = { game: 'portfolio-mix'; groups: Group[]; target: { impact: number; effort: number } };
-export type Puzzle = HandoffPuzzle | MixPuzzle;
-export type FinishedPuzzle = { puzzle: Puzzle; solution: string[] };
+export type Puzzle = HandoffPuzzle | MixPuzzle | CasePuzzle | CircuitPuzzle;
+export type FinishedPuzzle = { puzzle: Puzzle; solution: string[]; reveal?: string | null };
 export type Feedback = { matching: number } | { impact: number; effort: number };
 
 const handoffs = [
@@ -141,12 +143,28 @@ function makePortfolio(draw: Draw): FinishedPuzzle {
 
 export function createPuzzle(day: string, game: GameId): FinishedPuzzle {
   const draw = dailyDraw(day, game);
+  if (game === 'case-of-the-day') {
+    const entry = caseForDay(day);
+    const evidence = shuffle(entry.evidence, draw).map(([kind,title,body], index) => ({ id: `exhibit-${index + 1}`, kind,title,body }));
+    const conclusions = shuffle([entry.cause, ...entry.alternatives], draw).map((label, index) => ({ id: `cause-${index + 1}`, label }));
+    const solution = [conclusions.find(({ label }) => label === entry.cause)!.id,
+      evidence.find(({ title }) => title === entry.evidence[0][1])!.id];
+    return { puzzle: { game, title: entry.title, briefing: entry.briefing, evidence, conclusions }, solution, reveal: entry.reveal };
+  }
+  if (game === 'circuit-shift') return { puzzle: makeCircuit(draw), solution: [] };
   return game === 'handoff-order' ? makeHandoff(draw) : makePortfolio(draw);
 }
 
 export function judgeGuess(daily: FinishedPuzzle, guess: string[]) {
   const { puzzle, solution } = daily;
   const selected = new Set(guess);
+  if (puzzle.game === 'circuit-shift') throw new BadRequestException('Rotate a tile to play Circuit Shift.');
+  if (puzzle.game === 'case-of-the-day') {
+    if (guess.length !== 2 || !puzzle.conclusions.some(({ id }) => id===guess[0]) || !puzzle.evidence.some(({ id }) => id===guess[1]))
+      throw new BadRequestException('Choose one conclusion and one piece of evidence.');
+    const matching = guess.filter((id,index) => id===solution[index]).length;
+    return { guess, won: matching===2, feedback: { matching } };
+  }
   if (puzzle.game === 'handoff-order') {
     if (guess.length !== puzzle.cards.length || selected.size !== puzzle.cards.length || !puzzle.cards.every(({ id }) => selected.has(id))) {
       throw new BadRequestException('Arrange all six tasks before submitting.');

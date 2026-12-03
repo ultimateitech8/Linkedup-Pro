@@ -4,12 +4,13 @@ import { useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Clipboard, Flag, ListOrdered, Send, Target, Trophy } from 'lucide-react';
 import { api } from './data';
 import { signInHref } from './public-data';
+import { CaseBoard } from './game-case-board';
 import { formatScore, gameHref, gameNames, puzzleDate,
-  type Attempt, type Game, type GameId, type HandoffPuzzle, type MixPuzzle, type Puzzle, type ResultRecord, type Round } from './games-data';
+  type Attempt, type Game, type GameId, type GuessPuzzle, type HandoffPuzzle, type MixPuzzle, type ResultRecord, type Round } from './games-data';
 
 type ShareToFeed = (text: string) => void;
 
-function titleLookup(puzzle: Puzzle) {
+function titleLookup(puzzle: HandoffPuzzle | MixPuzzle) {
   const items = puzzle.game === 'handoff-order' ? puzzle.cards : puzzle.groups.flatMap(({ proposals }) => proposals);
   return Object.fromEntries(items.map(({ id, title }) => [id, title]));
 }
@@ -69,10 +70,11 @@ function MixBoard({ puzzle, choices, change, disabled }: {
   </div>;
 }
 
-function feedbackLabel(guess: Attempt, puzzle: Puzzle) {
+function feedbackLabel(guess: Attempt, puzzle: GuessPuzzle) {
   if ('matching' in guess.feedback && puzzle.game === 'handoff-order') {
     return `${guess.feedback.matching} of ${puzzle.cards.length} tasks in the right position`;
   }
+  if ('matching' in guess.feedback && puzzle.game === 'case-of-the-day') return `${guess.feedback.matching} of 2 correct`;
   if ('impact' in guess.feedback) return `Impact ${guess.feedback.impact} · Effort ${guess.feedback.effort}`;
   return '';
 }
@@ -82,13 +84,13 @@ export function ShareGameResult({ result, game, limit, shareToFeed }: {
 }) {
   const [status, setStatus] = useState('');
   const [manualText, setManualText] = useState('');
-  const outcome = result.status === 'solved'
-    ? `Solved in ${result.attempts} ${result.attempts === 1 ? 'try' : 'tries'} · ${formatScore(result.score)} points`
-    : `Used all ${limit} attempts · 0 points`;
+  const outcome = game==='circuit-shift' ? `Powered the circuit in ${result.moves} ${result.moves===1 ? 'move' : 'moves'}` :
+    result.status === 'solved' ? `Solved in ${result.attempts} ${result.attempts === 1 ? 'try' : 'tries'} · ${formatScore(result.score)} points` :
+      `Used all ${limit} attempts · 0 points`;
   const summary = `Linkedup Pro · ${gameNames[game]}\n${puzzleDate(result.day)}\n${outcome}`;
 
   async function copy() {
-    const url = new URL(signInHref('/' + gameHref(game)), window.location.origin).href;
+    const url = new URL(signInHref(gameHref(game)), window.location.origin).href;
     const text = summary + '\n' + url;
     try {
       await navigator.clipboard.writeText(text);
@@ -111,19 +113,23 @@ export function ShareGameResult({ result, game, limit, shareToFeed }: {
 }
 
 function FinishedRound({ puzzle, round, day, limit, shareToFeed }: {
-  puzzle: Puzzle; round: Round; day: string; limit: number; shareToFeed: ShareToFeed;
+  puzzle: GuessPuzzle; round: Round; day: string; limit: number; shareToFeed: ShareToFeed;
 }) {
   const won = round.status === 'solved';
-  const titles = titleLookup(puzzle);
+  const titles = puzzle.game === 'case-of-the-day' ? {} : titleLookup(puzzle);
+  const evidence = puzzle.game === 'case-of-the-day' ? puzzle.evidence.find((item) => item.id===round.solution?.[1]) : undefined;
   const Icon = won ? Trophy : Flag;
   return <section className={`card content-card games-finished${won ? ' games-win' : ''}`} aria-labelledby="game-result-heading">
     <div className="games-result-heading"><span><Icon size={25} aria-hidden="true" /></span><div>
-      <h2 id="game-result-heading">{won ? 'Puzzle solved' : 'Attempts used'}</h2>
+      <h2 id="game-result-heading">{won ? puzzle.game === 'case-of-the-day' ? 'Case solved' : 'Puzzle solved' : 'Attempts used'}</h2>
       <p>{formatScore(round.score)} {round.score === 1 ? 'point' : 'points'} · {round.attempts} of {limit} attempts used</p>
     </div></div>
     {round.solution && <div className="games-solution">
-      <h3>{puzzle.game === 'handoff-order' ? 'Correct order' : 'Winning mix'}</h3>
-      {puzzle.game === 'handoff-order' ? <ol>{round.solution.map((id) => <li key={id}>{titles[id]}</li>)}</ol> :
+      <h3>{puzzle.game === 'case-of-the-day' ? 'What happened' : puzzle.game === 'handoff-order' ? 'Correct order' : 'Winning mix'}</h3>
+      {puzzle.game === 'case-of-the-day' ? <>
+        <strong>{puzzle.conclusions.find((item) => item.id===round.solution?.[0])?.label}</strong>
+        <p>{round.reveal}</p>{evidence && <p className="muted">Decisive evidence · {evidence.title}</p>}
+      </> : puzzle.game === 'handoff-order' ? <ol>{round.solution.map((id) => <li key={id}>{titles[id]}</li>)}</ol> :
         <ul>{round.solution.map((id, index) => <li key={id}><strong>{puzzle.groups[index].name}</strong>{titles[id]}</li>)}</ul>}
     </div>}
     <ShareGameResult result={{ day, score: round.score, attempts: round.attempts, status: round.status }}
@@ -131,14 +137,15 @@ function FinishedRound({ puzzle, round, day, limit, shareToFeed }: {
   </section>;
 }
 
-function startingGuess(puzzle: Puzzle, round: Round) {
+function startingGuess(puzzle: GuessPuzzle, round: Round) {
   const last = round.guesses.at(-1);
   if (last) return last.guess;
+  if (puzzle.game === 'case-of-the-day') return ['',''];
   return puzzle.game === 'handoff-order' ? puzzle.cards.map(({ id }) => id) : puzzle.groups.map(() => '');
 }
 
-export function PlayGame({ game, day, attemptLimit, changed, shareToFeed }: {
-  game: Game; day: string; attemptLimit: number; changed: () => void; shareToFeed: ShareToFeed;
+export function PlayGame({ game, puzzle, day, attemptLimit, changed, shareToFeed }: {
+  game: Game; puzzle: GuessPuzzle; day: string; attemptLimit: number; changed: () => void; shareToFeed: ShareToFeed;
 }) {
   const [draft, setDraft] = useState<{ attempts: number; guess: string[] }>();
   const [recorded, setRecorded] = useState<Round>();
@@ -146,7 +153,6 @@ export function PlayGame({ game, day, attemptLimit, changed, shareToFeed }: {
   const [error, setError] = useState('');
   const pending = useRef<{ signature: string; id: string }>(null);
   const round = recorded && recorded.attempts >= game.round.attempts ? recorded : game.round;
-  const puzzle = game.puzzle;
   const guess = draft?.attempts === round.attempts ? draft.guess : startingGuess(puzzle, round);
   const ready = guess.every(Boolean);
   const change = (next: string[]) => setDraft({ attempts: round.attempts, guess: next });
@@ -176,14 +182,16 @@ export function PlayGame({ game, day, attemptLimit, changed, shareToFeed }: {
         <div><h2>{gameNames[puzzle.game]}</h2>
           <p>{puzzle.game === 'handoff-order'
             ? `${puzzle.briefing} Use the clues to put the cards in the team’s requested order.`
-            : 'Choose one proposal from each team. The four proposals must match both target totals.'}</p></div>
+            : puzzle.game === 'case-of-the-day' ? 'Open the files, pin one clue and make your case.' :
+              'Choose one proposal from each team. The four proposals must match both target totals.'}</p></div>
         <p className="games-attempts" role="status">{round.attempts} of {attemptLimit} attempts used</p>
       </section>
-      {puzzle.game === 'handoff-order' ? <HandoffBoard puzzle={puzzle} order={guess} change={change} disabled={busy} /> :
+      {puzzle.game === 'case-of-the-day' ? <CaseBoard puzzle={puzzle} guess={guess} change={change} disabled={busy} /> :
+        puzzle.game === 'handoff-order' ? <HandoffBoard puzzle={puzzle} order={guess} change={change} disabled={busy} /> :
         <MixBoard puzzle={puzzle} choices={guess} change={change} disabled={busy} />}
       <div className="games-submit">
         <button className="button primary" disabled={busy || !ready} onClick={() => void submit()}>
-          <Check size={17} aria-hidden="true" />{busy ? 'Checking…' : puzzle.game === 'handoff-order' ? 'Check order' : 'Check mix'}
+          <Check size={17} aria-hidden="true" />{busy ? 'Checking…' : puzzle.game === 'case-of-the-day' ? 'Submit conclusion' : puzzle.game === 'handoff-order' ? 'Check order' : 'Check mix'}
         </button>
         <p className="muted">A first-try solve earns 1,000 points. Each extra attempt costs 150.</p>
       </div>

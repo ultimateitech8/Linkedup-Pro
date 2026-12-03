@@ -479,6 +479,38 @@ export async function migrate() {
           (banner_type IS NOT NULL AND banner_type IN ('image/jpeg','image/png','image/webp') AND octet_length(banner) BETWEEN 1 AND 5242880))
       );
       CREATE INDEX IF NOT EXISTS professional_companies_name ON professional_companies(name);
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS tagline text NOT NULL DEFAULT '';
+      ALTER TABLE professional_companies ADD COLUMN IF NOT EXISTS slug text;
+      CREATE UNIQUE INDEX IF NOT EXISTS professional_companies_slug ON professional_companies(slug);
+      CREATE OR REPLACE FUNCTION allocate_company_slug(company_name text) RETURNS text LANGUAGE plpgsql AS $$
+        DECLARE base text; candidate text; suffix integer := 1;
+        BEGIN
+          PERFORM pg_advisory_xact_lock(77124832);
+          base := trim(both '-' from left(trim(both '-' from regexp_replace(lower(company_name COLLATE "C"), '[^a-z0-9]+', '-', 'g')), 85));
+          IF base !~ '[a-z]' OR base IN ('directory') THEN base := CASE WHEN base = '' THEN 'company' ELSE 'company-' || base END; END IF;
+          candidate := base;
+          WHILE EXISTS(SELECT 1 FROM professional_companies WHERE slug=candidate) LOOP
+            suffix := suffix+1;
+            candidate := base || '-' || suffix;
+          END LOOP;
+          RETURN candidate;
+        END $$;
+      DO $$
+        DECLARE company record;
+        BEGIN
+          PERFORM pg_advisory_xact_lock(77124832);
+          FOR company IN SELECT id,name FROM professional_companies WHERE slug IS NULL ORDER BY id LOOP
+            UPDATE professional_companies SET slug=allocate_company_slug(company.name) WHERE id=company.id;
+          END LOOP;
+        END $$;
+      CREATE OR REPLACE FUNCTION set_company_slug() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          NEW.slug := allocate_company_slug(NEW.name);
+          RETURN NEW;
+        END $$;
+      CREATE OR REPLACE TRIGGER professional_companies_assign_slug BEFORE INSERT ON professional_companies
+        FOR EACH ROW EXECUTE FUNCTION set_company_slug();
+      ALTER TABLE professional_companies ALTER COLUMN slug SET NOT NULL;
       CREATE TABLE IF NOT EXISTS company_members (
         company_id integer NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
         user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
@@ -982,6 +1014,17 @@ export async function migrate() {
         CHECK ((status='solved' AND attempts>0 AND score>0) OR (status='failed' AND attempts=5 AND score=0)
           OR (status='playing' AND attempts<5 AND score=0))
       );
+      ALTER TABLE daily_game_puzzles ADD COLUMN IF NOT EXISTS reveal text;
+      ALTER TABLE daily_game_rounds ADD COLUMN IF NOT EXISTS moves integer NOT NULL DEFAULT 0 CHECK (moves>=0);
+      ALTER TABLE daily_game_rounds ADD COLUMN IF NOT EXISTS circuit_board smallint[];
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='daily_game_puzzles'::regclass AND conname='daily_game_supported_puzzle') THEN
+          ALTER TABLE daily_game_puzzles DROP CONSTRAINT IF EXISTS daily_game_puzzles_game_check;
+          ALTER TABLE daily_game_puzzles ADD CONSTRAINT daily_game_supported_puzzle
+            CHECK (game IN ('handoff-order','portfolio-mix','case-of-the-day','circuit-shift'));
+        END IF;
+      END $$;
       CREATE INDEX IF NOT EXISTS daily_game_leaderboard ON daily_game_rounds(day,game,score DESC,user_id) WHERE status='solved';
       CREATE INDEX IF NOT EXISTS daily_game_user_history ON daily_game_rounds(user_id,game,day DESC) WHERE status<>'playing';
       CREATE TABLE IF NOT EXISTS daily_game_attempts (
@@ -1000,6 +1043,23 @@ export async function migrate() {
         user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
         share_scores boolean NOT NULL DEFAULT false
       );
+      CREATE TABLE IF NOT EXISTS split_clue_matches (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        keeper_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        solver_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        status text NOT NULL DEFAULT 'invited' CHECK (status IN ('invited','playing','solved','failed','declined','cancelled')),
+        puzzle jsonb NOT NULL,
+        solution text[] NOT NULL,
+        hints text[] NOT NULL DEFAULT '{}',
+        guesses jsonb NOT NULL DEFAULT '[]',
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        CHECK (keeper_id<>solver_id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS split_clue_open_pair ON split_clue_matches(least(keeper_id,solver_id),greatest(keeper_id,solver_id))
+        WHERE status IN ('invited','playing');
+      CREATE INDEX IF NOT EXISTS split_clue_keeper ON split_clue_matches(keeper_id,updated_at DESC);
+      CREATE INDEX IF NOT EXISTS split_clue_solver ON split_clue_matches(solver_id,updated_at DESC);
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS split_clue_match_id integer REFERENCES split_clue_matches(id) ON DELETE CASCADE;
       CREATE TABLE IF NOT EXISTS discovery_news_items (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         external_key text NOT NULL UNIQUE,
@@ -1055,12 +1115,18 @@ export async function migrate() {
         PRIMARY KEY(thread_id,user_id)
       );
       CREATE INDEX IF NOT EXISTS inbox_members_user ON inbox_members(user_id,thread_id);
+      ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
+      ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS marked_unread_at timestamptz;
+      ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS follow_up_at timestamptz;
+      CREATE INDEX IF NOT EXISTS inbox_members_follow_up ON inbox_members(follow_up_at) WHERE follow_up_at IS NOT NULL;
       ALTER TABLE inbox_threads ADD COLUMN IF NOT EXISTS hiring_application_id integer REFERENCES applications(id) ON DELETE SET NULL;
       ALTER TABLE messages ALTER COLUMN recipient DROP NOT NULL;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS thread_id integer REFERENCES inbox_threads(id) ON DELETE CASCADE;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at timestamptz;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded boolean NOT NULL DEFAULT false;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id integer REFERENCES messages(id) ON DELETE SET NULL;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
       CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id,id DESC);
       CREATE TABLE IF NOT EXISTS message_files (
         message_id integer PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -1101,6 +1167,22 @@ export async function migrate() {
       ALTER TABLE jobs ADD COLUMN IF NOT EXISTS experience_level text;
       ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_min integer;
       ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_currency text;
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS application_deadline date;
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS interview_stages text[] NOT NULL DEFAULT '{}';
+      ALTER TABLE jobs ADD COLUMN IF NOT EXISTS listing_updated_at timestamptz;
+      CREATE TABLE IF NOT EXISTS analytics_company_job_visits (
+        company_id int NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
+        job_id int NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        viewer_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        source text NOT NULL CHECK (source IN ('overview','jobs','update','project')),
+        item_id int NOT NULL DEFAULT 0,
+        day date NOT NULL,
+        visited_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (company_id,day,viewer_id,job_id,source,item_id)
+      );
+      CREATE INDEX IF NOT EXISTS analytics_company_job_attribution ON analytics_company_job_visits(job_id,viewer_id,visited_at DESC);
+      ALTER TABLE applications ADD COLUMN IF NOT EXISTS company_job_source text;
+      ALTER TABLE applications ADD COLUMN IF NOT EXISTS company_job_source_item int;
       ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS job_id integer REFERENCES jobs(id) ON DELETE SET NULL;
       DO $$
       BEGIN
@@ -1150,7 +1232,7 @@ export async function migrate() {
       CREATE TABLE IF NOT EXISTS platform_reports (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         reporter_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
-        kind text NOT NULL CHECK (kind IN ('member','job','campaign','event')),
+        kind text NOT NULL,
         target_id text NOT NULL,
         reason text NOT NULL,
         detail text NOT NULL DEFAULT '',
@@ -1159,10 +1241,16 @@ export async function migrate() {
         reviewed_by text REFERENCES "user"(id) ON DELETE SET NULL,
         UNIQUE(reporter_id,kind,target_id)
       );
-      ALTER TABLE platform_reports DROP CONSTRAINT IF EXISTS platform_reports_kind_check;
-      ALTER TABLE platform_reports ADD CONSTRAINT platform_reports_kind_check
-        CHECK (kind IN ('member','job','campaign','event'));
       CREATE INDEX IF NOT EXISTS platform_reports_open ON platform_reports(id DESC) WHERE reviewed_at IS NULL;
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='platform_reports'::regclass AND conname='platform_reports_allowed_kind') THEN
+          ALTER TABLE platform_reports DROP CONSTRAINT IF EXISTS platform_reports_kind_check;
+          ALTER TABLE platform_reports DROP CONSTRAINT IF EXISTS platform_reports_supported_kind;
+          ALTER TABLE platform_reports ADD CONSTRAINT platform_reports_allowed_kind
+            CHECK (kind IN ('member','job','campaign','company','event'));
+        END IF;
+      END $$;
       CREATE TABLE IF NOT EXISTS platform_audit (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         actor_id text REFERENCES "user"(id) ON DELETE SET NULL,
@@ -1214,6 +1302,28 @@ export async function migrate() {
         verified_at timestamptz
       );
       CREATE UNIQUE INDEX IF NOT EXISTS verified_organization_domain ON company_verifications(domain) WHERE verified_at IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS company_ownership_claims (
+        id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        company_id int NOT NULL REFERENCES professional_companies(id) ON DELETE CASCADE,
+        claimant_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        original_owner_id text NOT NULL,
+        website text NOT NULL,
+        domain text NOT NULL,
+        explanation text NOT NULL,
+        challenge text NOT NULL,
+        status text NOT NULL DEFAULT 'proof' CHECK (status IN ('proof','review','approved','declined')),
+        requested_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        proof_at timestamptz,
+        reviewed_at timestamptz,
+        decision_note text
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS company_ownership_open_claim ON company_ownership_claims(company_id,claimant_id)
+        WHERE status IN ('proof','review');
+      CREATE TABLE IF NOT EXISTS company_duplicate_reviews (
+        review_key text PRIMARY KEY,
+        reviewed_at timestamptz NOT NULL DEFAULT now()
+      );
       CREATE TABLE IF NOT EXISTS account_deletion_requests (
         member_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
         token_hash text NOT NULL,

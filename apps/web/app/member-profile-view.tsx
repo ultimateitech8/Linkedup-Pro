@@ -1,12 +1,13 @@
 'use client';
 
-import { ArrowLeft, MapPin, MessageCircle } from 'lucide-react';
+import { ArrowLeft, MessageCircle } from 'lucide-react';
 import { useApiResource } from './api-resource';
 import { Avatar, Empty, PersonAction, ProjectItem } from './components';
 import { type Action, type Dashboard, type Person, type Project } from './data';
 import { ProfileCertificates } from './learning-view';
 import { ReportAction } from './platform-report';
-import { ProfileRecords } from './profile-records';
+import { ProfileIntro } from './profile-intro';
+import { ProfileRecords, useProfileDetails } from './profile-records';
 import { ProfileService } from './services-view';
 
 export function MemberProfileView({ memberId, dashboard, action, message }: {
@@ -17,6 +18,8 @@ export function MemberProfileView({ memberId, dashboard, action, message }: {
   const { snapshot: loadedPerson, refresh: refreshPerson } = useApiResource<Person>(
     dashboardPerson ? null : `profiles/${encodeURIComponent(memberId)}`,revision);
   const { snapshot: projects } = useApiResource<Project[]>(`profiles/${encodeURIComponent(memberId)}/projects`,revision);
+  const detailsResource = useProfileDetails(memberId,revision);
+  const details = detailsResource.snapshot && 'data' in detailsResource.snapshot ? detailsResource.snapshot.data : undefined;
   const person = dashboardPerson ?? (loadedPerson && 'data' in loadedPerson ? loadedPerson.data : undefined);
 
   if (!person && !loadedPerson) return <p className="muted member-profile-loading" role="status">Loading member profile…</p>;
@@ -47,12 +50,11 @@ export function MemberProfileView({ memberId, dashboard, action, message }: {
           </button>
         </div>
         <h2>{person.name}</h2>
-        <p>{person.headline || 'LinkedUp member'}</p>
-        {person.location && <small><MapPin size={15} /> {person.location}</small>}
+        <ProfileIntro headline={person.headline} location={person.location} details={details} />
       </div>
     </section>
     {person.about && <section className="card content-card"><h2>About</h2><p className="body-copy">{person.about}</p></section>}
-    <ProfileRecords id={person.id} viewer={dashboard.me.id} action={profileAction}
+    <ProfileRecords id={person.id} viewer={dashboard.me.id} action={profileAction} resource={detailsResource} hideCareerStatus
       connected={person.connection === 'connected'} />
     {(publicProjects.length > 0 || (projects && 'error' in projects)) && <section className="card content-card">
       <h2>Projects</h2>

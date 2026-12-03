@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import type { PoolClient } from 'pg';
 import { recordCompanyView } from './analytics-events.js';
 import { db } from './database.js';
-import { jobFields } from './jobs-query.js';
+import { jobFields, openJob } from './jobs-query.js';
 import { verifiedCompany } from './company-verification.js';
 import { listCompanyPosts } from './posts.js';
 import type { Cover } from './publication-cover.js';
@@ -17,7 +17,7 @@ type ImageInput = { file?: Cover; alt: string; remove: boolean };
 export type CompanyInput = {
   name: string; description: string; industry: string; size: string; headquarters: string; locations: string[];
   workplace: string; website: string; culture: string; ctaLabel: string; ctaUrl: string; logo: ImageInput; banner: ImageInput;
-  publiclyListed?: boolean;
+  publiclyListed?: boolean; tagline?: string;
 };
 export type PageInput = { kind: 'Product' | 'Showcase'; title: string; description: string; url: string };
 export type MembershipDecision = 'approve' | 'decline' | 'promote' | 'demote' | 'transfer' | 'remove';
@@ -25,14 +25,14 @@ export type MembershipDecision = 'approve' | 'decline' | 'promote' | 'demote' | 
 const role = "CASE WHEN c.owner_id=$1 THEN 'owner' ELSE COALESCE(member.role,'none') END";
 const viewer = 'LEFT JOIN company_members member ON member.company_id=c.id AND member.user_id=$1';
 const summary = `
-  SELECT c.id,c.name,c.description,c.industry,c.size,c.headquarters,c.locations,c.workplace,c.website,c.culture,
+  SELECT c.id,c.slug,c.name,c.tagline,c.description,c.industry,c.size,c.headquarters,c.locations,c.workplace,c.website,c.culture,
     c.cta_label AS "ctaLabel",c.cta_url AS "ctaUrl",c.updated_at AS "updatedAt",c.publicly_listed AS "publiclyListed",
     c.logo IS NOT NULL AS "hasLogo",c.logo_alt AS "logoAlt",c.banner IS NOT NULL AS "hasBanner",c.banner_alt AS "bannerAlt",${verifiedCompany} AS verified,
     ${role} AS role,
     EXISTS(SELECT 1 FROM company_followers f WHERE f.company_id=c.id AND f.user_id=$1) AS following,
     (SELECT count(*)::int FROM company_followers f WHERE f.company_id=c.id) AS "followerCount",
     (SELECT count(*)::int FROM company_members m WHERE m.company_id=c.id AND m.role IN ('employee','admin')) AS "employeeCount",
-    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND NOT j.closed AND j.moderation_hidden_at IS NULL) AS "openRoles",
+    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND ${openJob}) AS "openRoles",
     (SELECT count(*)::int FROM company_members m JOIN "user" person ON person.id=m.user_id
       WHERE m.company_id=c.id AND m.role IN ('employee','admin') AND ${eligibleMember('person')} AND ${acceptedPair('person.id','$1')}) AS "connectionsHere",
     jsonb_build_object('content',${companyCapability('c.id','$1','content')},'hiring',${companyCapability('c.id','$1','hiring')},
@@ -96,15 +96,15 @@ export async function companyDirectory(member: string, filters: {
 }
 
 export async function createCompany(member: string, input: CompanyInput) {
-  return (await db.query<{ id: number }>(
+  return (await db.query<{ id: number; slug: string }>(
     `WITH created AS (
        INSERT INTO professional_companies(owner_id,name,description,industry,size,headquarters,locations,workplace,
-         website,culture,cta_label,cta_url,logo_alt,banner_alt,logo,logo_type,banner,banner_type,publicly_listed)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id
+         website,culture,cta_label,cta_url,logo_alt,banner_alt,logo,logo_type,banner,banner_type,publicly_listed,tagline)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id,slug
      ), joined AS (
        INSERT INTO company_members(company_id,user_id,role) SELECT id,$1,'admin' FROM created
-     ) SELECT id FROM created`, [member, ...profileValues(input), input.logo.file?.content ?? null, input.logo.file?.mime ?? null,
-      input.banner.file?.content ?? null, input.banner.file?.mime ?? null, input.publiclyListed ?? false]
+     ) SELECT id,slug FROM created`, [member, ...profileValues(input), input.logo.file?.content ?? null, input.logo.file?.mime ?? null,
+      input.banner.file?.content ?? null, input.banner.file?.mime ?? null, input.publiclyListed ?? false, input.tagline ?? '']
   )).rows[0];
 }
 
@@ -118,9 +118,9 @@ export async function editCompany(member: string, id: number, fields: CompanyInp
         logo_type=CASE WHEN $15 THEN NULL WHEN $17::text IS NOT NULL THEN $17 ELSE logo_type END,
         banner=CASE WHEN $18 THEN NULL WHEN $19::bytea IS NOT NULL THEN $19 ELSE banner END,
         banner_type=CASE WHEN $18 THEN NULL WHEN $20::text IS NOT NULL THEN $20 ELSE banner_type END,
-        publicly_listed=COALESCE($21,publicly_listed)
+        publicly_listed=COALESCE($21,publicly_listed),tagline=COALESCE($22,tagline)
       WHERE id=$1`, [id, ...profileValues(fields), fields.logo.remove, fields.logo.file?.content ?? null, fields.logo.file?.mime ?? null,
-      fields.banner.remove, fields.banner.file?.content ?? null, fields.banner.file?.mime ?? null, fields.publiclyListed ?? null]);
+      fields.banner.remove, fields.banner.file?.content ?? null, fields.banner.file?.mime ?? null, fields.publiclyListed ?? null, fields.tagline ?? null]);
     await client.query('DELETE FROM company_verifications WHERE company_id=$1 AND website IS DISTINCT FROM $2',[id,fields.website || null]);
   });
   return { id };
@@ -132,7 +132,7 @@ export async function viewCompany(member: string, id: number) {
   const manage = isAdmin(company.role);
   const [posts, jobs, team, pages, requests, stats, hidden, extras] = await Promise.all([
     listCompanyPosts(member, id),
-    db.query(`SELECT ${jobFields} FROM jobs j WHERE j.company_id=$2 AND NOT j.closed AND j.moderation_hidden_at IS NULL ORDER BY j.created_at DESC LIMIT 100`, [member, id]),
+    db.query(`SELECT ${jobFields} FROM jobs j WHERE j.company_id=$2 AND ${openJob} ORDER BY j.created_at DESC LIMIT 100`, [member, id]),
     db.query(`SELECT u.id,u.name,u.image,COALESCE(p.headline,'') AS headline,
       CASE WHEN c.owner_id=u.id THEN 'owner' ELSE m.role END AS role,${acceptedPair('u.id','$2')} AS connected,
       COALESCE((SELECT array_agg(permission ORDER BY permission) FROM company_permissions access
@@ -146,7 +146,7 @@ export async function viewCompany(member: string, id: number) {
         WHERE m.company_id=$1 AND m.role='requested' ORDER BY m.requested_at,u.id LIMIT 100`, [id]) : null,
     company.permissions.analytics ? db.query(`SELECT
       (SELECT count(*)::int FROM company_visits WHERE company_id=$1) AS "visitorCount",
-      (SELECT count(*)::int FROM jobs WHERE company_id=$1 AND NOT closed AND moderation_hidden_at IS NULL) AS "openJobs",
+      (SELECT count(*)::int FROM jobs j WHERE company_id=$1 AND ${openJob}) AS "openJobs",
       (SELECT count(*)::int FROM posts WHERE company_id=$1 AND hidden_at IS NULL AND company_hidden_at IS NULL) AS "updateCount"`, [id]) :
       recordCompanyView(member, id),
     company.permissions.content ? db.query(`SELECT id,body FROM posts WHERE company_id=$1 AND company_hidden_at IS NOT NULL AND hidden_at IS NULL
@@ -251,10 +251,13 @@ async function requireContent(client: PoolClient, member: string, id: number) {
     throw new ForbiddenException('Company content access is required.');
 }
 
-export async function addCompanyUpdate(member: string, id: number, body: string, notifyEmployees: boolean) {
+export async function addCompanyUpdate(member: string, id: number, body: string, notifyEmployees: boolean, jobId?: number) {
   const recipients = await withCompany(member, id, async (client, company) => {
     await requireContent(client,member,id);
-    await client.query('INSERT INTO posts(author_id,company_id,body) VALUES($1,$2,$3)', [member, id, body]);
+    const created = await client.query(`INSERT INTO posts(author_id,company_id,body,shared_job_id)
+      SELECT $1,$2,$3,$4 WHERE $4::int IS NULL OR EXISTS(SELECT 1 FROM jobs j WHERE j.id=$4 AND j.company_id=$2 AND ${openJob})`,
+      [member,id,body,jobId ?? null]);
+    if (!created.rowCount) throw new BadRequestException('Choose an open job at this company.');
     return notifyEmployees ? notifyTeam(client, id, member, `${company.name} shared a new update with employees.`) : [];
   });
   recipients.forEach(notifyMember);
@@ -295,7 +298,7 @@ export async function removeCompanyPage(member: string, id: number, page: number
 
 export async function editCompanyPermissions(member: string, id: number, target: string, permissions: string[]) {
   return withCompany(member,id,async (client,company) => {
-    requireAdmin(company);
+    if (company.role !== 'owner') throw new ForbiddenException('Only the owner can change page permissions.');
     const eligible = await client.query("SELECT 1 FROM company_members WHERE company_id=$1 AND user_id=$2 AND role='employee' AND user_id<>$3",[id,target,company.ownerId]);
     if (!eligible.rowCount) throw new NotFoundException('Choose an employee.');
     await client.query('DELETE FROM company_permissions WHERE company_id=$1 AND user_id=$2',[id,target]);

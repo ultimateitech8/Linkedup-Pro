@@ -8,7 +8,7 @@ import { db } from './database.js';
 import { writePlatformAudit } from './platform-admin.js';
 
 export const verifiedCompany = `EXISTS(SELECT 1 FROM company_verifications v WHERE v.company_id=c.id AND v.website=c.website AND v.verified_at IS NOT NULL)`;
-function domainFor(website: string|null) {
+export function domainFor(website: string|null) {
   if (!website) return null;
   try {
     const host = new URL(website).hostname.toLowerCase().replace(/^www\./,'').replace(/\.$/,'');
@@ -66,19 +66,7 @@ export async function confirmCompanyVerification(member: string,id: number) {
   const pending = await companyVerificationStatus(member,id);
   if (pending.verifiedAt) return pending;
   if (!pending.record || !pending.value) throw new BadRequestException('Generate a DNS record first.');
-  const resolver = new Resolver({ timeout: 2000,tries: 2 });
-  // The integration harness can supply a local resolver without touching production DNS.
-  const localResolver = /^127\.0\.0\.1:\d{1,5}$/.exec(process.env.COMPANY_DNS_TEST_SERVER ?? '')?.[0];
-  if (process.env.NODE_ENV!=='production' && localResolver) resolver.setServers([localResolver]);
-  let records: string[][];
-  try { records = await resolver.resolveTxt(pending.record); }
-  catch (error) {
-    if (!['ENODATA','ENOTFOUND'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-      throw new ServiceUnavailableException('DNS is temporarily unavailable. Try again shortly.');
-    }
-    records = [];
-  }
-  if (!records.some((entry) => entry.join('')===pending.value)) throw new ConflictException('The TXT record is not visible yet. Check the name and value, then retry.');
+  await requireCompanyTxtRecord(pending.record,pending.value);
   const client = await db.connect();
   try {
     await client.query('BEGIN');
@@ -97,4 +85,20 @@ export async function confirmCompanyVerification(member: string,id: number) {
   } finally {
     client.release();
   }
+}
+
+export async function requireCompanyTxtRecord(record: string, value: string) {
+  const resolver = new Resolver({ timeout: 2000,tries: 2 });
+  // The integration harness can supply a local resolver without touching production DNS.
+  const localResolver = /^127\.0\.0\.1:\d{1,5}$/.exec(process.env.COMPANY_DNS_TEST_SERVER ?? '')?.[0];
+  if (process.env.NODE_ENV!=='production' && localResolver) resolver.setServers([localResolver]);
+  let records: string[][];
+  try { records = await resolver.resolveTxt(record); }
+  catch (error) {
+    if (!['ENODATA','ENOTFOUND'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new ServiceUnavailableException('DNS is temporarily unavailable. Try again shortly.');
+    }
+    records = [];
+  }
+  if (!records.some((entry) => entry.join('')===value)) throw new ConflictException('The TXT record is not visible yet. Check the name and value, then retry.');
 }

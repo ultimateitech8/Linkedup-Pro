@@ -1,16 +1,17 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException,
-  Get, NotFoundException, Param, Patch, Post, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors
+  Get, NotFoundException, Param, Patch, Post, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { currentUser, MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { aiConfigured } from './ai-provider.js';
+import { companyJobSource, recordCompanyJobVisit } from './analytics-events.js';
 import { companyCapability, managesJob } from './company-access.js';
-import { companyProjectFields, companyProjectTables, visibleCompanyProject } from './company-workspace.js';
+import { companyJobProjects, companyResponseHistory } from './company-workspace.js';
 import { appOrigin, auth, db, demoEmail, demoMode, demoPassword, emailEnabled, inviteOnly, isLearningInstructor, isModerator, isPlatformAdmin, loginProviders } from './database.js';
-import { jobFields, jobVisibility, similarJobs } from './jobs-query.js';
+import { jobFields, jobVisibility, openJob, publishedJob, similarJobs } from './jobs-query.js';
 import { listedSkills } from './job-skills.js';
 import { applicationAnswers, applicationStages, jobListingInput, matchingJobAlerts, moveApplication } from './hiring.js';
 import { inboxFile } from './inbox.js';
@@ -99,7 +100,7 @@ export class PlatformController {
       db.query(
         `SELECT id,message,category,seen,created_at AS "createdAt",publication_article_id AS "articleId",company_id AS "companyId",
           service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId",
-          post_collaborator_id AS "collaborationId",network_section AS "networkSection",
+          post_collaborator_id AS "collaborationId",network_section AS "networkSection",split_clue_match_id AS "splitClueMatchId",
           (SELECT status FROM post_collaborators collaboration WHERE collaboration.id=notifications.post_collaborator_id) AS "collaborationStatus"
          FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 30`, [user.id]
       ),
@@ -473,8 +474,8 @@ export class PlatformController {
     const result = await db.query<{ id: number; recipients: string[] }>(
       `WITH published AS (
         INSERT INTO jobs(owner_id,title,company,location,work_mode,employment_type,salary,description,response_date,company_id,
-          required_skills,publicly_listed,screening_questions,apply_url,experience_level,salary_min,salary_currency)
-        SELECT $1,$2,COALESCE(company.name,$3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
+          required_skills,publicly_listed,screening_questions,apply_url,experience_level,salary_min,salary_currency,application_deadline,interview_stages)
+        SELECT $1,$2,COALESCE(company.name,$3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19
         FROM (VALUES (1)) AS job_row(value) LEFT JOIN professional_companies company ON company.id=$10
         WHERE $10 IS NULL OR ${companyCapability('$10','$1','hiring')} RETURNING *
       ), notices AS (
@@ -482,7 +483,8 @@ export class PlatformController {
       ) SELECT id,ARRAY(SELECT DISTINCT user_id FROM notices) AS recipients FROM published`,
       [user.id,fields.title,fields.company,fields.location,fields.workMode,fields.employmentType,fields.salary,
         fields.description,fields.responseDate,fields.companyId ?? null,fields.requiredSkills,fields.publiclyListed,
-        fields.screeningQuestions,fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null]
+        fields.screeningQuestions,fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null,
+        fields.applicationDeadline || null,fields.interviewStages ?? []]
     );
     if (!result.rowCount) throw new ForbiddenException('Company hiring access is required to post this job.');
     result.rows[0].recipients.forEach(notifyMember);
@@ -496,22 +498,20 @@ export class PlatformController {
     const job = (await db.query(
       `SELECT ${jobFields}, (c.logo IS NOT NULL) AS "hasLogo",
         EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.user_id=$1) AS applied
-        FROM jobs j LEFT JOIN professional_companies c ON c.id=j.company_id WHERE j.id=$2 AND (${jobVisibility})`, [user.id, jobId]
+        FROM jobs j LEFT JOIN professional_companies c ON c.id=j.company_id WHERE j.id=$2 AND (${publishedJob} OR ${jobVisibility})`, [user.id, jobId]
     )).rows[0];
     if (!job) throw new NotFoundException('This job is unavailable.');
-    const [suggestions, projects] = job.hiddenByModeration ? [[], {rows:[]}] : await Promise.all([
-      similarJobs(jobId,false), db.query(`SELECT ${companyProjectFields} ${companyProjectTables}
-        JOIN jobs listing ON listing.id=link.job_id AND listing.company_id=link.company_id
-        WHERE link.job_id=$1 AND ${visibleCompanyProject} ORDER BY p.id DESC LIMIT 6`,[jobId])
+    const [suggestions, teamProjects, companyResponse] = job.hiddenByModeration ? [[], [], null] : await Promise.all([
+      similarJobs(jobId,false), companyJobProjects(jobId), job.companyId ? companyResponseHistory(job.companyId) : null
     ]);
-    return { ...job, similarJobs: suggestions, teamProjects: projects.rows };
+    return { ...job, similarJobs: suggestions, teamProjects, companyResponse };
   }
 
   @Patch('jobs/:id/skills')
   async jobSkills(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
     const { requiredSkills } = read(z.object({ requiredSkills: listedSkills }), body);
-    const { rowCount } = await db.query(`UPDATE jobs j SET required_skills=$3 WHERE j.id=$2 AND ${managesJob('$1')}`,
+    const { rowCount } = await db.query(`UPDATE jobs j SET required_skills=$3,listing_updated_at=now() WHERE j.id=$2 AND ${managesJob('$1')}`,
       [user.id, read(positiveId, id), requiredSkills]);
     if (!rowCount) throw new NotFoundException('This job is unavailable for editing.');
     return { ok: true };
@@ -521,7 +521,7 @@ export class PlatformController {
   async jobVisibility(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
     const { publiclyListed } = read(z.object({ publiclyListed: z.boolean() }), body);
-    const { rowCount } = await db.query(`UPDATE jobs j SET publicly_listed=$3 WHERE j.id=$2 AND ${managesJob('$1')}`,
+    const { rowCount } = await db.query(`UPDATE jobs j SET publicly_listed=$3,listing_updated_at=now() WHERE j.id=$2 AND ${managesJob('$1')}`,
       [user.id, read(positiveId, id), publiclyListed]);
     if (!rowCount) throw new NotFoundException('This job is unavailable for editing.');
     return { ok: true };
@@ -532,8 +532,15 @@ export class PlatformController {
     const user = await requireUser(request);
     const { active } = read(z.object({ active: z.boolean() }), body);
     await db.query(active
-      ? 'INSERT INTO saved_jobs(job_id,user_id) SELECT id,$2 FROM jobs WHERE id=$1 AND NOT closed AND moderation_hidden_at IS NULL ON CONFLICT DO NOTHING'
+      ? `INSERT INTO saved_jobs(job_id,user_id) SELECT id,$2 FROM jobs j WHERE id=$1 AND ${openJob} ON CONFLICT DO NOTHING`
       : 'DELETE FROM saved_jobs WHERE job_id=$1 AND user_id=$2', [read(positiveId,id),user.id]);
+    return { ok: true };
+  }
+
+  @Post('jobs/:id/company-visit')
+  async companyJobVisit(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const user = await requireUser(request);
+    await recordCompanyJobVisit(user.id,read(positiveId,id),read(companyJobSource,body));
     return { ok: true };
   }
 
@@ -542,9 +549,11 @@ export class PlatformController {
   @UseInterceptors(FileInterceptor('resume', {
     limits: { fileSize: resumeMaxBytes + 1, fieldSize: 32768, fields: 4, parts: 7, files: 1 }
   }))
-  async apply(@Req() request: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFile() file?: ResumeUpload) {
+  async apply(@Req() request: Request, @Param('id') id: string, @Body() body: unknown,
+    @Query('companySource') source?: unknown, @Query('companyItem') itemId?: unknown, @UploadedFile() file?: ResumeUpload) {
     const user = await requireUser(request);
     const jobId = read(positiveId,id);
+    const attribution = companyJobSource.safeParse({ source, itemId });
     const fields = read(z.object({
       note: optionalText(2000), projectId: z.preprocess((id) => id === '' ? undefined : id, positiveId.nullish()),
       resumeUrl: optionalUrl, screeningAnswers: z.unknown().optional()
@@ -555,18 +564,22 @@ export class PlatformController {
     try {
       await client.query('BEGIN');
       const job = (await client.query(
-        `SELECT j.owner_id,j.company_id,j.closed,j.moderation_hidden_at,j.title,j.screening_questions,j.apply_url,${managesJob('$2')} AS "canManage"
+        `SELECT j.owner_id,j.company_id,(${openJob}) AS open,j.title,j.screening_questions,j.apply_url,${managesJob('$2')} AS "canManage"
          FROM jobs j WHERE j.id=$1 FOR UPDATE`, [jobId, user.id]
       )).rows[0];
-      if (!job || job.closed || job.moderation_hidden_at) throw new NotFoundException('Applications for this job are closed.');
+      if (!job?.open) throw new NotFoundException('Applications for this job are closed.');
       if (job.canManage) throw new BadRequestException('You manage this job listing.');
       if (job.apply_url) throw new BadRequestException('Apply on the employer’s website.');
       const answers = applicationAnswers(fields.screeningAnswers,job.screening_questions);
       if (fields.projectId && !(await client.query('SELECT 1 FROM projects WHERE id=$1 AND owner_id=$2', [fields.projectId,user.id])).rowCount) {
         throw new BadRequestException('Choose a project from your profile.');
       }
-      const inserted = await client.query(
-        'INSERT INTO applications(job_id,user_id,project_id,note,resume_url,screening_answers) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id',
+      if (attribution.success) await recordCompanyJobVisit(user.id,jobId,attribution.data,client);
+      const inserted = await client.query(`INSERT INTO applications(job_id,user_id,project_id,note,resume_url,screening_answers,company_job_source,company_job_source_item)
+        SELECT $1,$2,$3,$4,$5,$6,touch.source,touch.item_id FROM (VALUES(1)) AS application(row)
+        LEFT JOIN LATERAL (SELECT source,item_id FROM analytics_company_job_visits
+          WHERE job_id=$1 AND viewer_id=$2 AND visited_at>=clock_timestamp()-interval '7 days'
+          ORDER BY visited_at DESC,source,item_id LIMIT 1) touch ON true ON CONFLICT DO NOTHING RETURNING id`,
         [jobId,user.id,fields.projectId ?? null,fields.note,fields.resumeUrl || null,JSON.stringify(answers)]
       );
       if (!inserted.rowCount) throw new ConflictException('You already applied for this job.');
@@ -606,7 +619,7 @@ export class PlatformController {
   async closeJob(@Req() request: Request, @Param('id') id: string) {
     const user = await requireUser(request);
     const result = await db.query(
-      `WITH closed AS (UPDATE jobs j SET closed=true WHERE j.id=$1 AND ${managesJob('$2')} AND NOT j.closed RETURNING id,title),
+      `WITH closed AS (UPDATE jobs j SET closed=true,listing_updated_at=now() WHERE j.id=$1 AND ${managesJob('$2')} AND NOT j.closed RETURNING id,title),
          events AS (INSERT INTO application_events(application_id,status)
            SELECT a.id,'Role closed' FROM applications a JOIN closed j ON j.id=a.job_id),
          notices AS (INSERT INTO notifications(user_id,message,category)

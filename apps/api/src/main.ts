@@ -28,7 +28,7 @@ import { DiscoveryController } from './discovery-controller.js';
 import { NetworkController } from './network-controller.js';
 import { IntegrationsController } from './integrations-controller.js';
 import { PlatformAdminController } from './platform-admin-controller.js';
-import { importLegacyMessages } from './inbox.js';
+import { importLegacyMessages, startInboxReminders } from './inbox.js';
 import { auth, demoMode, migrate } from './database.js';
 import { backfillSubscriptionPlans } from './entitlements.js';
 import { startEventReminders } from './events.js';
@@ -61,6 +61,7 @@ async function main() {
   attachRealtime(app.getHttpServer());
   await app.listen(Number(process.env.API_PORT ?? 4000), '0.0.0.0');
   startEventReminders();
+  startInboxReminders();
   startSalesAlerts();
   startScheduledPosts();
   startGroupDigests();

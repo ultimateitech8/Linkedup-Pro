@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { db, emailEnabled } from './database.js';
+import { openJob } from './jobs-query.js';
 
 const filterText = z.string().trim().max(120).default('');
 const flag = z.enum(['1', '0']).optional().transform((value) => value === '1');
@@ -71,7 +72,7 @@ const accountFields = `c.id,c.name,c.description,c.industry,c.size,c.headquarter
     AND p.created_at>=now()-interval '30 days') AS "recentUpdates"`;
 const accountActivity = `CROSS JOIN LATERAL (
   SELECT count(*)::int AS jobs,count(*) FILTER(WHERE j.created_at>=now()-interval '30 days')::int AS recent
-  FROM jobs j WHERE j.company_id=c.id AND NOT j.closed
+  FROM jobs j WHERE j.company_id=c.id AND ${openJob}
 ) activity`;
 
 export async function searchSalesAccounts(userId: string, filters: z.output<typeof accountFilters>) {

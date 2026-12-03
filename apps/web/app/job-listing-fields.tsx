@@ -26,6 +26,7 @@ export function JobListingFields({ listing, company }: { listing?: Job | null; c
       <label>Experience level<select name="experienceLevel" defaultValue={listing?.experienceLevel ?? ''}>
         <option value="">Any level</option>{experienceLevels.map((option) => <option key={option}>{option}</option>)}</select></label>
       <label>Expected response date<input type="date" name="responseDate" required defaultValue={listing?.responseDate} /></label>
+      <label>Application deadline <small>Optional · End of day UTC</small><input type="date" name="applicationDeadline" defaultValue={listing?.applicationDeadline ?? ''} /></label>
     </div>
     <label>Pay range<input name="salary" placeholder="e.g. ₹12L–₹18L per year" required maxLength={80} defaultValue={listing?.salary} /></label>
     <div className="field-grid">
@@ -49,6 +50,9 @@ export function JobListingFields({ listing, company }: { listing?: Job | null; c
           {questions>0 && <button type="button" className="text-link" onClick={() => setQuestions(questions-1)}>Remove last question</button>}
         </div>
       </fieldset>}
+    <label>Interview stages <small>Optional · One per line, up to eight</small>
+      <textarea name="interviewStages" rows={3} maxLength={808} defaultValue={listing?.interviewStages?.join('\n') ?? ''}
+        placeholder="Intro call&#10;Work sample&#10;Team interview" /></label>
     <label className="guest-check"><input name="publiclyListed" type="checkbox" defaultChecked={listing?.publiclyListed} /> List this job on the public Jobs page</label>
   </>;
 }

@@ -10,7 +10,7 @@ export function CompanyVerification({ id,changed }: { id: number; changed: () =>
   const { snapshot,refresh } = useApiResource<Verification>(path);
   const mutation = useApiMutation();
   const entry = snapshot && 'data' in snapshot ? snapshot.data : undefined;
-  return <section className="card content-card">
+  return <section className="card content-card" id="company-verification" tabIndex={-1}>
     <div className="section-heading"><div><h2>Company verification</h2>
       <p className="muted">Verify control of the domain listed on this page.</p></div><span className="tile-icon"><BadgeCheck size={20} /></span></div>
     {entry?.verifiedAt ? <p className="form-status">Verified {entry.domain} on {day(entry.verifiedAt)}.</p> :

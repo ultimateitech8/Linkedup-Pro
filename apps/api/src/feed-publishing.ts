@@ -5,6 +5,7 @@ import { positiveId } from './access.js';
 import { videoUrl } from './article-document.js';
 import { collaboratorsInput, inviteCollaborators } from './collaborations.js';
 import { db, emailEnabled } from './database.js';
+import { openJob } from './jobs-query.js';
 import { canParticipate, canReadPost, visiblePosts } from './posts.js';
 import { webUrl } from './profile-details.js';
 import { validateCover } from './publication-cover.js';
@@ -127,7 +128,7 @@ export async function createFeedPost(member: string, fields: FeedPostInput, file
     if (input.groupId && !(await canPostToGroup(client, member, input.groupId))) {
       throw new ForbiddenException('Join this group before posting to it.');
     }
-    if (input.jobId && !(await client.query('SELECT 1 FROM jobs WHERE id=$1 AND NOT closed AND moderation_hidden_at IS NULL', [input.jobId])).rowCount) {
+    if (input.jobId && !(await client.query(`SELECT 1 FROM jobs j WHERE id=$1 AND ${openJob}`, [input.jobId])).rowCount) {
       throw new NotFoundException('Choose an open job to share.');
     }
     if (publishAt) {

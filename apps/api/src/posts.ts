@@ -1,5 +1,6 @@
 import { db, emailEnabled } from './database.js';
 import { companyCapability, managesCompany } from './company-access.js';
+import { openJob } from './jobs-query.js';
 
 // The viewer's member ID is the first parameter in these queries.
 const canReadGroup = `(post.group_id IS NULL OR EXISTS (
@@ -63,7 +64,7 @@ const postDetails = `
       WHERE collaboration.post_id=post.id AND post.author_id=$1 AND collaboration.status IN ('pending','accepted')),'[]') AS "collaborationInvites",
     COALESCE((SELECT json_agg(json_build_object('id',f.id,'filename',f.filename,'mime',f.content_type,'alt',f.alt) ORDER BY f.position)
       FROM feed_attachments f WHERE f.post_id=post.id),'[]') AS attachments,
-    (SELECT json_build_object('id', j.id,'title',j.title,'company',COALESCE(jc.name,j.company),'closed',j.closed)
+    (SELECT json_build_object('id', j.id,'title',j.title,'company',COALESCE(jc.name,j.company),'closed',NOT (${openJob}))
       FROM jobs j LEFT JOIN professional_companies jc ON jc.id=j.company_id
       WHERE j.id=post.shared_job_id AND j.moderation_hidden_at IS NULL) AS "sharedJob",
     CASE WHEN poll.post_id IS NOT NULL THEN json_build_object('question',poll.question,'options',poll.options,'closesAt',poll.closes_at,

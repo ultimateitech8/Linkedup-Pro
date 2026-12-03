@@ -1,6 +1,7 @@
 import { auth, db, demoEmail, demoPassword } from './database.js';
 import { seedLearning } from './learning-seed.js';
 import { seedServices } from './service-seed.js';
+import { seedWorkspace } from './workspace-seed.js';
 
 const people = [
   { name: 'Alex Morgan', email: demoEmail, image: 'alex', headline: 'Product Designer', location: 'Brooklyn, NY', skills: ['Product design', 'User research', 'Prototyping'], about: 'I design thoughtful digital products and love making complicated things easier to use.' },
@@ -188,6 +189,10 @@ export async function seed() {
         GROUP BY owner_id,company,title
       )`, [jordan, maya, daniel]);
     }
+    // The local workspace data previously used marker 10, now assigned to Discover groups.
+    await client.query(`UPDATE demo_seed SET id=12 WHERE id=10
+      AND NOT EXISTS (SELECT 1 FROM demo_seed WHERE id=12)
+      AND EXISTS (SELECT 1 FROM "user" WHERE id LIKE 'demo-workspace-%')`);
     const discoverGroupsMarker = await client.query('INSERT INTO demo_seed VALUES (10) ON CONFLICT DO NOTHING RETURNING id');
     if (discoverGroupsMarker.rowCount) {
       const { rows: [builders, careers] } = await client.query(
@@ -368,6 +373,8 @@ export async function seed() {
         ($1,'New events and professional groups are available to explore.','Events'),
         ($1,'Nimbus and PixelCraft published new company updates.','Companies')`,[alex]);
     }
+    const workspaceMarker = await client.query('INSERT INTO demo_seed VALUES (12) ON CONFLICT DO NOTHING RETURNING id');
+    if (workspaceMarker.rowCount) await seedWorkspace(client, { alex, maya, jordan, priya, daniel });
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

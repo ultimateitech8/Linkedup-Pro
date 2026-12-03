@@ -65,11 +65,14 @@ export class HiringController {
     const fields = read(jobListingInput,body);
     const result = await db.query(`UPDATE jobs j SET title=$3,company=CASE WHEN j.company_id IS NULL THEN $4 ELSE j.company END,
       location=$5,work_mode=$6,employment_type=$7,salary=$8,description=$9,response_date=$10,required_skills=$11,publicly_listed=$12,
-      screening_questions=$13,apply_url=$14,experience_level=$15,salary_min=$16,salary_currency=$17
+      screening_questions=$13,apply_url=$14,experience_level=$15,salary_min=$16,salary_currency=$17,
+      application_deadline=CASE WHEN $18::boolean THEN $19::date ELSE j.application_deadline END,
+      interview_stages=COALESCE($20,j.interview_stages),listing_updated_at=now()
       WHERE j.id=$2 AND ${managesJob('$1')} AND NOT j.closed AND (j.company_id IS NOT NULL OR $4<>'')`,
     [user.id,read(positiveId,id),fields.title,fields.company,fields.location,fields.workMode,fields.employmentType,
       fields.salary,fields.description,fields.responseDate,fields.requiredSkills,fields.publiclyListed,fields.screeningQuestions,
-      fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null]);
+      fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null,
+      fields.applicationDeadline !== undefined,fields.applicationDeadline || null,fields.interviewStages ?? null]);
     if (!result.rowCount) throw new NotFoundException('This job is unavailable for editing.');
     return { ok: true };
   }

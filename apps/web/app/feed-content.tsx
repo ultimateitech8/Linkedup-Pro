@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { Fragment, useState } from 'react';
 import { Award, BriefcaseBusiness, ChevronLeft, ChevronRight, Download, FileText, Link2 } from 'lucide-react';
 import type { Action, Post } from './data';
+import { companyJobHref } from './public-data';
 import { YouTubeVideo } from './youtube-video';
 
 export function FeedText({ text }: { text: string }) {
@@ -72,8 +73,9 @@ export function FeedPostMedia({ post, action, openJob }: {
     {post.video && <div className="learning-video feed-video"><YouTubeVideo url={post.video} title="Video shared in this post" /></div>}
     {post.sharedJob && <div className="feed-shared-job">
       <BriefcaseBusiness size={23} aria-hidden="true" /><div><strong>{post.sharedJob.title}</strong><p className="muted">{post.sharedJob.company}</p></div>
-      {post.sharedJob.closed ? <span className="muted">Job closed</span> : openJob &&
-        <button className="text-link" onClick={() => openJob(post.sharedJob!.id)}>View job</button>}
+      {post.sharedJob.closed ? <span className="muted">Job closed</span> : post.company ?
+        <Link className="text-link" prefetch={false} href={companyJobHref(post.sharedJob.id,{source:'update',itemId:post.id})}>View job</Link> :
+        openJob && <button className="text-link" onClick={() => openJob(post.sharedJob!.id)}>View job</button>}
     </div>}
     {post.link && <a className="feed-post-link text-link" href={post.link} target="_blank" rel="noopener noreferrer"><Link2 size={16} />{post.link}</a>}
   </>;

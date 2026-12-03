@@ -3,12 +3,13 @@
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BriefcaseBusiness, ChevronDown, Command, Ellipsis, FlaskConical, GraduationCap, History, LogOut, Search, Store, X } from 'lucide-react';
+import { BriefcaseBusiness, ChevronDown, Command, Ellipsis, FlaskConical, GraduationCap, History, LogOut, MessagesSquare, Search, Store, X } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { AdvertisingView } from './advertising-view';
 import { sendAnalyticsEvent } from './analytics-events';
 import { AnalyticsView } from './analytics-view';
 import { AiView } from './ai-view';
+import { useApiResource } from './api-resource';
 import { BillingView } from './billing-view';
 import { Avatar, Brand, memberLinks, Notifications, ProfilePreview, workspaceLinks } from './components';
 import { CompaniesView } from './companies-view';
@@ -37,6 +38,23 @@ const searchHistoryLimit = 8;
 const jobsTabs = new Map<string, JobsArea>([['saved', 'Saved'], ['applications', 'Applications'], ['alerts', 'Job alerts'], ['manage', 'Manage jobs']]);
 
 const SectionContent = createContext<((view: View, id?: number) => ReactNode) | null>(null);
+
+function MessagesShortcut({ active, revision }: { active: boolean; revision: number }) {
+  const { snapshot } = useApiResource<{ count: number }>('inbox/unread-count', revision, true);
+  const count = snapshot && 'data' in snapshot ? snapshot.data.count : 0;
+  return <Link className="icon-btn topbar-messages" href={workspaceHref('messages')} title="Messages"
+    aria-current={active ? 'page' : undefined}
+    aria-label={count > 0 ? `Messages, ${count} unread ${count === 1 ? 'chat' : 'chats'}` : 'Messages'}>
+    <MessagesSquare className="topbar-messages-icon" size={23} strokeWidth={1.8} aria-hidden="true">
+      <g fill="var(--violet)" stroke="none">
+        <circle cx={5.7} cy={7} r={1} />
+        <circle cx={9} cy={7} r={1} />
+        <circle cx={12.3} cy={7} r={1} />
+      </g>
+    </MessagesSquare>
+    {count > 0 && <span className="topbar-message-count" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
+  </Link>;
+}
 
 export function WorkspaceSection({ view, id }: { view: View; id?: number }) {
   return useContext(SectionContent)?.(view, id) ?? null;
@@ -353,6 +371,7 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
           </div>}
         </div>
         <div className="topbar-actions">
+          <MessagesShortcut key={profile.id} active={activeView === 'messages'} revision={inboxRevision} />
           <Notifications dashboard={dashboard} action={action} go={go} />
           <span className="topbar-divider" />
           <details ref={accountMenu} className="account post-menu">

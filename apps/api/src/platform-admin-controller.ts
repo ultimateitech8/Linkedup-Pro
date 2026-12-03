@@ -2,6 +2,7 @@ import { Body, Controller, Get, HttpCode, NotFoundException, Param, Patch, Post,
 import { fromNodeHeaders } from 'better-auth/node';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { companyIdentityQueue, reviewCompanyClaim, reviewCompanyDuplicate } from './company-ownership.js';
 import { positiveId, read, requireUser } from './access.js';
 import { auth, db, demoMode, demoPassword, isPlatformAdmin } from './database.js';
 import { actOnPlatform, platformDirectory, platformOverview, platformStaff, reportFields, reportKinds, reportToPlatform, reviewInput,
@@ -73,6 +74,26 @@ export class PlatformAdminController {
     const full = fields.kind==='member';
     const user = await platformStaff(request,full);
     return actOnPlatform(user.id,fields,full);
+  }
+
+  @Get('admin/company-identity')
+  async companyIdentity(@Req() request: Request) {
+    await platformStaff(request,true);
+    return companyIdentityQueue();
+  }
+
+  @Patch('admin/company-identity/claims/:id')
+  async ownershipDecision(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const staff = await platformStaff(request,true);
+    const { approve, reason } = read(z.object({ approve: z.boolean(), reason: z.string().trim().min(3).max(500) }),body);
+    return reviewCompanyClaim(staff.id,read(positiveId,id),approve,reason);
+  }
+
+  @Patch('admin/company-identity/duplicates')
+  async duplicateDecision(@Req() request: Request, @Body() body: unknown) {
+    const staff = await platformStaff(request,true);
+    const { key } = read(z.object({ key: z.string().regex(/^(name|domain):[a-f0-9]{32}$/) }),body);
+    return reviewCompanyDuplicate(staff.id,key);
   }
 
   @Post('reports/:kind/:id')

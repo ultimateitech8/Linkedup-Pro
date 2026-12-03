@@ -6,7 +6,7 @@ import { positiveId, requireMemberSession } from './access.js';
 import { db, isModerator, isPlatformAdmin } from './database.js';
 import { disconnectMember, notifyMember } from './realtime.js';
 
-export const reportKinds = z.enum(['member','job','campaign','event']);
+export const reportKinds = z.enum(['member','job','campaign','company','event']);
 type ReportKind = z.output<typeof reportKinds>;
 export const reportFields = z.object({
   reason: z.enum(['Spam','Fraud or impersonation','Misleading listing','Harassment','Policy violation','Other']),
@@ -36,6 +36,7 @@ export async function platformStaff(request: Request, full = false) {
 const jobState = "(j.closed OR j.moderation_hidden_at IS NOT NULL)";
 const availableTargets: Record<ReportKind,string> = {
   member: 'SELECT u.id FROM "user" u WHERE u.id=$2 AND u.id<>$1',
+  company: 'SELECT c.id::text FROM professional_companies c WHERE c.id::text=$2 AND c.owner_id<>$1',
   job: `SELECT j.id::text FROM jobs j WHERE j.id::text=$2 AND NOT ${jobState}`,
   campaign: `SELECT a.id::text FROM ad_campaigns a WHERE a.id::text=$2 AND
     EXISTS(SELECT 1 FROM ad_deliveries d WHERE d.campaign_id=a.id AND d.viewer_id=$1)`,
@@ -75,11 +76,12 @@ export async function reviewQueue() {
   const [reports, campaigns, signals] = await Promise.all([
     db.query(`SELECT r.id,r.kind,r.target_id AS "targetId",r.reason,r.detail,r.created_at AS "createdAt",
       reporter.name AS reporter,
-      COALESCE(member.name,job.title,ad.name,event.title,'Unavailable') AS target
+      COALESCE(member.name,job.title,ad.name,company.name,event.title,'Unavailable') AS target
       FROM platform_reports r LEFT JOIN "user" reporter ON reporter.id=r.reporter_id
       LEFT JOIN "user" member ON r.kind='member' AND member.id=r.target_id
       LEFT JOIN jobs job ON r.kind='job' AND job.id::text=r.target_id
       LEFT JOIN ad_campaigns ad ON r.kind='campaign' AND ad.id::text=r.target_id
+      LEFT JOIN professional_companies company ON r.kind='company' AND company.id::text=r.target_id
       LEFT JOIN professional_events event ON r.kind='event' AND event.id::text=r.target_id
       WHERE r.reviewed_at IS NULL ORDER BY r.id LIMIT 100`),
     db.query(`SELECT a.id,a.name,c.name AS company,a.headline,

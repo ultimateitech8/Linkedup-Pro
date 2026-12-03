@@ -102,8 +102,8 @@ async function trendingTopics() {
 }
 
 const challengeDetails = {
-  'handoff-order': { title: 'Handoff Order', category: 'Logical reasoning' },
-  'portfolio-mix': { title: 'Portfolio Mix', category: 'Professional aptitude' }
+  'case-of-the-day': { title: 'Case of the Day', category: 'Daily mystery' },
+  'circuit-shift': { title: 'Circuit Shift', category: 'Visual puzzle' }
 } as const;
 
 export async function discoverySidebar(member: string) {
@@ -112,8 +112,11 @@ export async function discoverySidebar(member: string) {
   return {
     news, newsError: !newsAvailable && !news.length ? 'Live professional news is temporarily unavailable.' : null,
     trending,
-    challenges: games.games.map((game) => ({ id: game.puzzle.game, ...challengeDetails[game.puzzle.game],
-      status: game.round.status, attempts: game.round.attempts, streak: game.stats.streak })),
+    challenges: games.games.flatMap(({ puzzle,round,stats }) => {
+      const id = puzzle.game;
+      if (id==='handoff-order' || id==='portfolio-mix') return [];
+      return [{ id,...challengeDetails[id], status:round.status, attempts:round.attempts, streak:stats.streak }];
+    }),
     challengeDay: games.day
   };
 }

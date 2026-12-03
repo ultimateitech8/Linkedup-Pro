@@ -1,9 +1,11 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { Activity, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
 import { Dialog, Empty } from './components';
+import { CompanyIdentityReview } from './company-identity-review';
 import { day } from './data';
 import { adminSections, type AdminSection } from './admin-navigation';
 
@@ -13,7 +15,7 @@ type Kind = 'member'|'job'|'campaign'|'report';
 type Decision = 'suspend'|'restore'|'hide'|'approve'|'reject'|'dismiss';
 type ReviewAction = { kind: Kind; target: string; decision: Decision; label: string };
 type ReviewQueue = {
-  reports: { id: number; kind: Exclude<Kind,'report'>; target: string; targetId: string; reporter: string; reason: string; detail: string; createdAt: string }[];
+  reports: { id: number; kind: Exclude<Kind,'report'> | 'company' | 'event'; target: string; targetId: string; reporter: string; reason: string; detail: string; createdAt: string }[];
   campaigns: { id: number; company: string; name: string; headline: string; body: string; hasImage: boolean;
     objective: string; destination: string | null; job: string }[];
   signals: { id: string; name: string; signal: string; count: number }[];
@@ -68,7 +70,7 @@ function Queue({ full, revision, choose }: { full: boolean; revision: number; ch
   const { reports,campaigns,signals } = snapshot.data;
   return <div className="column-stack">
     <section className="card content-card">
-      <h2>Member, job and ad reports</h2>
+      <h2>Member, company, job and ad reports</h2>
       {!reports.length && <p className="muted">No open reports.</p>}
       {reports.map((report) => <article className="admin-row" key={report.id}><header>
         <div><h3>{report.target}</h3><small>{report.kind} · From {report.reporter} · {day(report.createdAt)}</small></div>
@@ -77,12 +79,14 @@ function Queue({ full, revision, choose }: { full: boolean; revision: number; ch
         {report.detail && <p>{report.detail}</p>}
         <div className="button-row">
           <button className="button secondary compact" onClick={() => choose('report',report.id,'dismiss',report.target)}>Dismiss report</button>
+          {report.kind==='company' && <Link className="button secondary compact" href={`/companies/${report.targetId}`}>View company</Link>}
           {full && report.kind==='member' && <button className="button secondary compact" onClick={() => choose('member',report.targetId,'suspend',report.target)}>Suspend account</button>}
           {report.kind==='job' && <button className="button secondary compact" onClick={() => choose('job',report.targetId,'hide',report.target)}>Hide listing</button>}
           {report.kind==='campaign' && <button className="button secondary compact" onClick={() => choose('campaign',report.targetId,'reject',report.target)}>Reject campaign</button>}
         </div>
       </article>)}
     </section>
+    {full && <CompanyIdentityReview />}
     <section className="card content-card"><h2>Campaigns awaiting approval</h2>
       {!campaigns.length && <p className="muted">No campaigns to review.</p>}
       {campaigns.map((campaign) => <article className="admin-row" key={campaign.id}>

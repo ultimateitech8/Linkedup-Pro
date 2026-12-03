@@ -58,6 +58,8 @@ export const jobListingInput = z.object({
   location: z.string().trim().min(1).max(120), workMode: jobWorkModes, employmentType: jobEmploymentTypes,
   salary: z.string().trim().min(1).max(80), description: z.string().trim().min(1).max(4000),
   responseDate: z.iso.date(), requiredSkills: listedSkills.default([]), publiclyListed: z.boolean().default(false),
+  applicationDeadline: z.union([z.iso.date(), z.literal(''), z.null()]).optional(),
+  interviewStages: z.array(z.string().trim().min(1).max(100)).max(8).optional(),
   screeningQuestions: screeningQuestions.default([]), applyUrl: applyUrl.default(''),
   experienceLevel: z.union([z.enum(experienceLevels),z.literal('')]).default(''),
   salaryMin: z.number().int().min(0).max(100_000_000).nullable().default(null),
@@ -65,6 +67,8 @@ export const jobListingInput = z.object({
 }).superRefine((item, ctx) => {
   if (Boolean(item.salaryCurrency) !== (item.salaryMin !== null)) ctx.addIssue({ code: 'custom', message: 'Enter the annual minimum and currency together.' });
   if (item.applyUrl && item.screeningQuestions.length) ctx.addIssue({ code: 'custom', message: 'Screening questions are available for applications collected here.' });
+  if (item.applicationDeadline && item.responseDate < item.applicationDeadline)
+    ctx.addIssue({ code: 'custom', message: 'The expected response date must be on or after the application deadline.' });
 });
 
 const applicationAnswerInput = z.array(z.object({
@@ -161,7 +165,7 @@ export const matchingJobAlerts = `SELECT DISTINCT a.user_id,j.title || ' matches
     ON (a.company_id IS NULL OR a.company_id=j.company_id)
     AND (a.work_mode='' OR a.work_mode=j.work_mode) AND (a.employment_type='' OR a.employment_type=j.employment_type)
     AND (a.location='' OR strpos(lower(j.location),lower(a.location))>0)
-    AND (a.keyword='' OR strpos(${jobKeyword},lower(a.keyword))>0) WHERE a.user_id<>$1`;
+    AND (a.keyword='' OR strpos(${jobKeyword},lower(a.keyword))>0) WHERE a.user_id<>$1 AND ${openJob}`;
 
 export async function requireHiringJob(member: string, job: number) {
   const { rows: [found] } = await db.query('SELECT j.id,j.title FROM jobs j WHERE j.id=$2 AND '+managesJob('$1'), [member,job]);

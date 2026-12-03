@@ -1,4 +1,5 @@
 import { db } from './database.js';
+import { openJob } from './jobs-query.js';
 import { notifyMember } from './realtime.js';
 
 async function sendFollowUpAlerts() {
@@ -17,7 +18,7 @@ async function sendWatchedJobAlerts() {
     SELECT a.user_id,j.id AS job_id,c.id AS company_id,c.name,j.title
     FROM sales_accounts a JOIN jobs j ON j.company_id=a.company_id
     JOIN professional_companies c ON c.id=a.company_id
-    WHERE j.created_at>=a.watched_at AND j.owner_id<>a.user_id AND NOT j.closed AND j.moderation_hidden_at IS NULL
+    WHERE j.created_at>=a.watched_at AND j.owner_id<>a.user_id AND ${openJob}
       AND NOT EXISTS (SELECT 1 FROM sales_job_alerts sent WHERE sent.user_id=a.user_id AND sent.job_id=j.id)
     ORDER BY j.created_at,j.id,a.user_id LIMIT 250 FOR SHARE OF a,j SKIP LOCKED
   ), sent AS (

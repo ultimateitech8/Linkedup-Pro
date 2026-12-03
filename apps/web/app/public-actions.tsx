@@ -1,13 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Bookmark, Copy } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
 import { Dialog } from './components';
 import { api, type Dashboard } from './data';
 import { applicationData, JobApplicationFields } from './job-application-fields';
 import { ReportAction } from './platform-report';
+import { companyJobQuery, type CompanyJobAttribution } from './public-data';
 
 export function CopyPublicLink({ path }: { path: string }) {
   const [status, setStatus] = useState('');
@@ -25,8 +26,9 @@ export function CopyPublicLink({ path }: { path: string }) {
   </span>;
 }
 
-export function PublicJobActions({ id, saved: initiallySaved, applied: initiallyApplied, canManage, closed, intent, applyUrl, questions }: {
-  id: number; saved: boolean; applied: boolean; canManage: boolean; closed: boolean; intent?: 'apply' | 'save'; applyUrl: string | null; questions: string[];
+export function PublicJobActions({ id, saved: initiallySaved, applied: initiallyApplied, canManage, closed, intent, applyUrl, questions, attribution }: {
+  id: number; saved: boolean; applied: boolean; canManage: boolean; closed: boolean; intent?: 'apply' | 'save'; applyUrl: string | null;
+  questions: string[]; attribution?: CompanyJobAttribution;
 }) {
   const [saved, setSaved] = useState(initiallySaved);
   const [applied, setApplied] = useState(initiallyApplied);
@@ -34,6 +36,10 @@ export function PublicJobActions({ id, saved: initiallySaved, applied: initially
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const applyButton = useRef<HTMLButtonElement>(null);
+  const visit = attribution && !canManage && !closed ? JSON.stringify(attribution) : '';
+  useEffect(() => {
+    if (visit) void api(`jobs/${id}/company-visit`,{ method: 'POST', body: visit }).catch(() => {});
+  }, [id,visit]);
   function closeApplication() {
     setApplying(false);
     window.requestAnimationFrame(() => applyButton.current?.focus());
@@ -66,7 +72,7 @@ export function PublicJobActions({ id, saved: initiallySaved, applied: initially
     {error && <p className="form-error" role="alert">{error}</p>}
     {intent === 'save' && !saved && !closed && <p className="guest-action-note">Select Save job to add this role to your saved jobs.</p>}
     {!initiallyApplied && applied && <p role="status" className="form-status">Application submitted.</p>}
-    {applying && <PublicJobApplication id={id} questions={questions} close={closeApplication} submitted={() => { setApplied(true); setApplying(false); }} />}
+    {applying && <PublicJobApplication id={id} attribution={attribution} questions={questions} close={closeApplication} submitted={() => { setApplied(true); setApplying(false); }} />}
   </>;
 }
 
@@ -86,7 +92,9 @@ export function MemberJobOptions({ id, companyId, canManage }: { id: number; com
   </div>;
 }
 
-function PublicJobApplication({ id, questions, close, submitted }: { id: number; questions: string[]; close: () => void; submitted: () => void }) {
+function PublicJobApplication({ id, questions, attribution, close, submitted }: {
+  id: number; questions: string[]; attribution?: CompanyJobAttribution; close: () => void; submitted: () => void;
+}) {
   const [fileError, setFileError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -99,7 +107,8 @@ function PublicJobApplication({ id, questions, close, submitted }: { id: number;
     setBusy(true);
     setError('');
     try {
-      await api(`jobs/${id}/apply`, { method: 'POST', body: applicationData(new FormData(event.currentTarget),questions) });
+      const query = attribution ? `?${companyJobQuery(attribution)}` : '';
+      await api(`jobs/${id}/apply${query}`, { method: 'POST', body: applicationData(new FormData(event.currentTarget),questions) });
       submitted();
     } catch (failure) {
       setError((failure as Error).message);

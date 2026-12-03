@@ -1,6 +1,10 @@
 import { db, emailEnabled } from './database.js';
-import { managesCompany } from './company-access.js';
+import { managesCompany, managesJob } from './company-access.js';
 import { canReadPost, visiblePosts } from './posts.js';
+import { openJob } from './jobs-query.js';
+import { positiveId } from './access.js';
+import type { PoolClient } from 'pg';
+import { z } from 'zod';
 
 const today = "(now() AT TIME ZONE 'UTC')::date";
 
@@ -44,4 +48,23 @@ export function recordCompanyView(viewer: string, id: number) {
   )
   INSERT INTO analytics_company_views(company_id,viewer_id,day)
   SELECT id,$2,${today} FROM company ON CONFLICT DO NOTHING`, [id, viewer]);
+}
+
+export const companyJobSource = z.object({ source: z.enum(['overview','jobs','update','project']), itemId: positiveId.optional() })
+  .refine(({ source,itemId }) => Boolean(itemId)===(source==='update' || source==='project'), 'Invalid company job source.');
+
+export function recordCompanyJobVisit(viewer: string, job: number, link: z.output<typeof companyJobSource>, client: PoolClient | typeof db = db) {
+  return client.query(`INSERT INTO analytics_company_job_visits(company_id,job_id,viewer_id,source,item_id,day)
+    SELECT j.company_id,j.id,$1,$3,$4,${today} FROM jobs j WHERE j.id=$2 AND j.company_id IS NOT NULL AND ${openJob}
+      AND NOT ${managesJob('$1')}
+      AND ($3 IN ('overview','jobs') OR ($3='update' AND EXISTS(
+        SELECT 1 FROM posts post WHERE post.id=$4 AND post.company_id=j.company_id AND post.shared_job_id=j.id
+          AND ${visiblePosts} AND ${canReadPost}
+      )) OR ($3='project' AND EXISTS(
+        SELECT 1 FROM company_projects link JOIN projects p ON p.id=link.project_id
+        WHERE link.project_id=$4 AND link.company_id=j.company_id AND link.job_id=j.id AND link.approved
+          AND p.is_public AND p.verified_at IS NOT NULL
+      )))
+    ON CONFLICT (company_id,day,viewer_id,job_id,source,item_id) DO UPDATE SET visited_at=EXCLUDED.visited_at`,
+    [viewer, job, link.source, link.itemId ?? 0]);
 }

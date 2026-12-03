@@ -4,8 +4,9 @@ import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import { Globe2, MapPin } from 'lucide-react';
 import { loadPublic, publicAccess } from '../../../public-api';
-import { CopyPublicLink } from '../../../public-actions';
-import { positivePublicId, publicBrandPath, signInHref, type PublicCompanyDetail, type SearchParams } from '../../../public-data';
+import { CompanyPageActions } from '../../../company-page-actions';
+import { CompanyHiringHistory, TeamProjectCard } from '../../../company-workspace';
+import { companyPath, positivePublicId, publicBrandPath, signInHref, validCompanyKey, type PublicCompanyDetail, type SearchParams } from '../../../public-data';
 import { PublicCompanyMark, PublicEmpty, PublicFrame, PublicJobCard } from '../../../public-directory';
 import { WorkspaceSection } from '../../../dashboard-page';
 import { requireWorkspace, workspaceDestination } from '../../../workspace-access';
@@ -13,7 +14,7 @@ import { requireWorkspace, workspaceDestination } from '../../../workspace-acces
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<SearchParams> };
 
 const publicCompany = cache(async (id: string) => {
-  if (!positivePublicId(id)) return null;
+  if (!validCompanyKey(id)) return null;
   try { return await loadPublic<PublicCompanyDetail>(`companies/${id}`, true); }
   catch { return undefined; }
 });
@@ -21,24 +22,26 @@ const publicCompany = cache(async (id: string) => {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const detail = await publicCompany((await params).id);
   return detail ? { title: `${detail.company.name} | Linkedup Pro`, description: detail.company.description.slice(0, 160),
-    alternates: { canonical: `/companies/${detail.company.id}` } } : { title: 'Company | Linkedup Pro', robots: { index: false } };
+    alternates: { canonical: companyPath(detail.company.id,detail.company.slug) } } : { title: 'Company | Linkedup Pro', robots: { index: false } };
 }
 
 export default async function PublicCompanyPage({ params, searchParams }: Props) {
   const [{ id }, query, access] = await Promise.all([params, searchParams, publicAccess()]);
-  if (!positivePublicId(id)) notFound();
+  if (!validCompanyKey(id)) notFound();
   if (access.memberId) {
     await requireWorkspace(workspaceDestination(`/companies/${id}`, query));
-    return <WorkspaceSection view="companies" id={Number(id)} />;
+    const identity = positivePublicId(id) ? { id: Number(id) } : await loadPublic<{ id:number }>(`companies/${id}/route`,true).catch(() => undefined);
+    if (identity === null) notFound();
+    if (identity) return <WorkspaceSection view="companies" id={identity.id} />;
   }
-  const detail = await publicCompany(id);
+  const detail = access.memberId ? undefined : await publicCompany(id);
   if (detail === null) notFound();
   if (!detail) return <PublicFrame access={access} section="Companies"><div className="guest-width guest-results">
     <PublicEmpty title="Company details are temporarily unavailable">Try reloading this page in a moment.</PublicEmpty>
   </div></PublicFrame>;
 
-  const { company, jobs } = detail;
-  const path = `/companies/${company.id}`;
+  const { company, jobs, teamProjects, companyResponse } = detail;
+  const path = companyPath(company.id,company.slug);
   return <PublicFrame access={access} section="Companies" returnTo={workspaceDestination(path, query)}>
     <div className="guest-width guest-detail">
       <Link className="text-link" href="/companies">All companies</Link>
@@ -47,14 +50,15 @@ export default async function PublicCompanyPage({ params, searchParams }: Props)
         <div className="guest-detail-hero">
           <div className="guest-listing-top">
             <PublicCompanyMark id={company.id} name={company.name} hasLogo={company.hasLogo} />
-            <div><h1>{company.name}</h1><p className="guest-detail-company">{company.industry}</p>
+            <div><h1>{company.name}</h1>{company.tagline && <p className="company-tagline">{company.tagline}</p>}
               {company.verified && <span className="status green">Verified company domain</span>}</div>
           </div>
-          <div className="guest-facts"><span><MapPin aria-hidden="true" size={17} />{company.headquarters}</span>
+          <div className="guest-facts"><span>{company.industry}</span><span><MapPin aria-hidden="true" size={17} />{company.headquarters}</span>
             <span>{company.size} employees</span><span>{company.workplace}</span></div>
           <div className="guest-actions">
             <Link className="button primary" href={signInHref(`${path}?intent=follow`)}>Follow company</Link>
-            <CopyPublicLink path={path} />
+            <Link className="button secondary" href="#company-open-roles">View jobs</Link>
+            <CompanyPageActions id={company.id} slug={company.slug} member={false} />
           </div>
         </div>
       </section>
@@ -68,10 +72,16 @@ export default async function PublicCompanyPage({ params, searchParams }: Props)
           {company.website && <a className="text-link" href={company.website} target="_blank" rel="noopener noreferrer"><Globe2 size={16} aria-hidden="true" /> Visit website</a>}
         </aside>
       </div>
+      {!!teamProjects?.length && <section aria-labelledby="public-company-projects">
+        <div className="guest-section-heading"><h2 id="public-company-projects">Verified team projects</h2></div>
+        <div className="company-life-grid">{teamProjects.map((project) => <TeamProjectCard key={project.id} project={project} />)}</div>
+      </section>}
       <section aria-labelledby="company-open-roles">
         <div className="guest-section-heading"><h2 id="company-open-roles">Open roles</h2></div>
-        {jobs.length > 0 ? <div className="guest-card-grid">{jobs.map((job) => <PublicJobCard job={job} key={job.id} />)}</div> :
-          <p className="guest-content-note">This company has no public job openings right now.</p>}
+        {companyResponse && <CompanyHiringHistory history={companyResponse} />}
+        {jobs.length > 0 ? <div className="guest-card-grid">{jobs.map((job) => <PublicJobCard job={job} key={job.id} companySource />)}</div> :
+          <div className="guest-content-note"><p>This company has no public job openings right now.</p>
+            <Link className="text-link" href={signInHref(`${path}?tab=jobs`)}>Get job alerts</Link></div>}
       </section>
     </div>
   </PublicFrame>;

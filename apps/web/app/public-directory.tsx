@@ -2,8 +2,9 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { BadgeCheck, BriefcaseBusiness, Building2, CalendarDays, ChevronDown, MapPin, Search } from 'lucide-react';
 import { Brand } from './components';
+import { day } from './data';
 import { loadPublic } from './public-api';
-import { employmentTypes, publicBrandPath, publicQuery, signInHref, workModes,
+import { companyJobHref, companyPath, employmentTypes, publicBrandPath, publicQuery, signInHref, workModes,
   type PublicAccess, type PublicCompany, type PublicFilters, type PublicJob, type PublicResults } from './public-data';
 
 type Section = 'Home' | 'Jobs' | 'Companies' | 'Profile';
@@ -43,14 +44,15 @@ export function PublicCompanyMark({ id, name, hasLogo, member = false }: { id: n
   </span>;
 }
 
-export function PublicJobCard({ job }: { job: PublicJob }) {
+export function PublicJobCard({ job, companySource = false }: { job: PublicJob; companySource?: boolean }) {
   return <article className="guest-card guest-listing-card">
     <div className="guest-listing-top">
       <PublicCompanyMark id={job.companyId} name={job.company} hasLogo={job.hasLogo} />
-      <div><h3><Link href={`/jobs/${job.id}`}>{job.title}</Link></h3><p>{job.company}</p></div>
+      <div><h3><Link prefetch={companySource ? false : undefined} href={companySource ? companyJobHref(job.id,{ source: 'jobs' }) : `/jobs/${job.id}`}>{job.title}</Link></h3><p>{job.company}</p></div>
     </div>
     <p className="guest-card-location"><MapPin aria-hidden="true" size={16} />{job.location}</p>
-    <div className="guest-tags"><span>{job.workMode}</span><span>{job.employmentType}</span></div>
+    <div className="guest-tags"><span>{job.workMode}</span><span>{job.employmentType}</span>
+      {job.applicationDeadline && <span>Apply by {day(job.applicationDeadline)}</span>}</div>
   </article>;
 }
 
@@ -58,7 +60,7 @@ export function PublicCompanyCard({ company }: { company: PublicCompany }) {
   return <article className="guest-card guest-listing-card">
     <div className="guest-listing-top">
       <PublicCompanyMark id={company.id} name={company.name} hasLogo={company.hasLogo} />
-      <div><h3><Link href={`/companies/${company.id}`}>{company.name}</Link></h3><p>{company.industry}</p></div>
+      <div><h3><Link href={companyPath(company.id,company.slug)}>{company.name}</Link></h3><p>{company.industry}</p></div>
     </div>
     <p className="guest-card-location"><MapPin aria-hidden="true" size={16} />{company.headquarters}</p>
     <p className="guest-role-count">{company.openRoles === 1 ? '1 open role' : `${company.openRoles} open roles`}</p>

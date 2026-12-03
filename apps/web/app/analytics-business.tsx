@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { BarChart3, Building2 } from 'lucide-react';
 import { Empty } from './components';
+import { useApiResource } from './api-resource';
 import { MetricGrid, ReportTable } from './analytics-personal';
 import { numberText, type CampaignActivity, type CompanyActivity, type HiringActivity } from './analytics-data';
 
@@ -27,6 +28,7 @@ export function CompanyReport({ companies }: { companies: CompanyActivity[] }) {
       { label: 'Company page views', count: company.views }, { label: 'Unique visitors', count: company.visitors },
       { label: 'Current followers', count: company.followers }, { label: 'Current team members', count: company.teamSize }
     ]} />
+    <CompanyHiringTraffic company={company} />
     <div className="analytics-columns">
       <section className="card content-card analytics-section">
         <h2>Company activity</h2>
@@ -46,6 +48,43 @@ export function CompanyReport({ companies }: { companies: CompanyActivity[] }) {
       </section>
     </div>
   </>;
+}
+
+const trafficLabels = { overview: 'Company overview', jobs: 'Company jobs', update: 'Company updates', project: 'Verified projects' };
+
+function CompanyHiringTraffic({ company }: { company: CompanyActivity }) {
+  const { hiringTraffic } = company;
+  if (!hiringTraffic) return null;
+  return <section className="card content-card analytics-section company-hiring-traffic" aria-labelledby="company-hiring-traffic">
+    <h2 id="company-hiring-traffic">Company-to-hiring activity</h2>
+    <p className="muted">Tracks signed-in visits and Linkedup Pro applications. Each application is credited to the last company link used in the previous seven days.</p>
+    <dl className="company-traffic-totals">
+      <div><dt>Company page visitors</dt><dd>{numberText(company.visitors)}</dd></div>
+      <div><dt>Job detail visitors from company links</dt><dd>{numberText(hiringTraffic.jobVisitors)}</dd></div>
+      <div><dt>Applications from company links</dt><dd>{numberText(hiringTraffic.applications)}</dd></div>
+    </dl>
+    <ReportTable label="Company hiring sources" headers={['Source','Job detail visitors','Applications']}>
+      {hiringTraffic.channels.map((row) => <tr key={row.source}>
+        <th scope="row">{trafficLabels[row.source]}</th><td>{numberText(row.viewers)}</td><td>{numberText(row.applications)}</td>
+      </tr>)}
+    </ReportTable>
+    {hiringTraffic.items.length > 0 && <>
+      <h3>Updates and projects driving applications</h3>
+      <ReportTable label="Company update and project performance" headers={['Update or project','Job detail visitors','Applications']}>
+        {hiringTraffic.items.map((item) => <tr key={`${item.source}:${item.itemId}`}>
+          <th scope="row">{item.label}</th><td>{numberText(item.viewers)}</td><td>{numberText(item.applications)}</td>
+        </tr>)}
+      </ReportTable>
+    </>}
+  </section>;
+}
+
+export function CompanyHiringTrafficPreview({ id }: { id: number }) {
+  const { snapshot, refresh } = useApiResource<{ companies: CompanyActivity[] }>(`analytics/companies?company=${id}&days=30`);
+  if (!snapshot) return <p className="muted" role="status">Loading company-to-hiring activity…</p>;
+  if ('error' in snapshot) return <p className="form-error" role="alert">{snapshot.error} <button type="button" className="text-link" onClick={refresh}>Try again</button></p>;
+  const company = snapshot.data.companies.find((entry) => entry.id===id);
+  return company ? <><p className="muted">Last 30 days</p><CompanyHiringTraffic company={company} /></> : null;
 }
 
 function responseTime(hours: number | null) {

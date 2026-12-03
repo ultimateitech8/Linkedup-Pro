@@ -105,7 +105,9 @@ export async function profileImage(member: string, kind: MediaKind, isPublic: bo
 }
 
 export async function profileEntries(member: string, publicView = false) {
-  return (await db.query(`SELECT e.id,e.kind,e.title,e.organization,e.description,e.start_month AS "startMonth",
+  return (await db.query<{ id: number; kind: typeof entryKinds[number]; title: string; organization: string;
+    description: string; startMonth: string | null; endMonth: string | null; current: boolean; url: string }>(`
+    SELECT e.id,e.kind,e.title,e.organization,e.description,e.start_month AS "startMonth",
       e.end_month AS "endMonth",e.current,e.url FROM profile_entries e LEFT JOIN profiles p ON p.user_id=e.user_id
       WHERE e.user_id=$1 AND (NOT $2 OR (p.public_profile AND (
         CASE WHEN e.kind IN ('experience','education','career-break') THEN 'career'
@@ -173,7 +175,7 @@ export async function setRecommendationVisibility(member: string, author: string
 }
 
 export async function getProfileDetails(member: string, viewer: string) {
-  const result = await db.query(`SELECT COALESCE(p.contact_email,'') AS "contactEmail",COALESCE(p.website,'') AS website,
+  const result = await db.query(`SELECT COALESCE(p.headline,'') AS headline,COALESCE(p.contact_email,'') AS "contactEmail",COALESCE(p.website,'') AS website,
     COALESCE(p.career_status,'') AS "careerStatus",p.public_slug AS "publicSlug",
     EXISTS(SELECT 1 FROM profile_media m WHERE m.user_id=u.id AND m.kind='banner') AS "hasBanner"
     FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.id=$1 AND (u.id=$2 OR $3 OR u."emailVerified")`, [member,viewer,!emailEnabled]);
@@ -181,5 +183,22 @@ export async function getProfileDetails(member: string, viewer: string) {
   const [entries,skills,recommendations,articles] = await Promise.all([
     profileEntries(member),profileSkills(member,viewer),profileRecommendations(member,viewer),profileArticles(member)
   ]);
-  return { ...result.rows[0], entries, skills, recommendations, articles };
+  const { headline, ...details } = result.rows[0];
+  const experience = entries.find((entry) => entry.kind === 'experience' && entry.current);
+  const education = entries.find((entry) => entry.kind === 'education' && entry.current);
+  const legacy = /^(.+?)\s+at\s+([\p{Lu}\p{N}].*)$/u.exec(headline.trim());
+  const current = experience ?? education;
+  const role = headline && !legacy ? headline : current?.title || legacy?.[1] || '';
+  const organization = current?.organization || legacy?.[2] || '';
+  let companyId: number | null = null;
+  if (organization && current?.kind !== 'education') {
+    const { rows: [first, second] } = await db.query<{ id: number; approved: boolean }>(`
+      SELECT company.id,(company.owner_id=$2 OR COALESCE(m.role IN ('employee','admin'),false)) AS approved
+      FROM professional_companies company
+      LEFT JOIN company_members m ON m.company_id=company.id AND m.user_id=$2
+      WHERE lower(btrim(company.name))=lower(btrim($1))
+      ORDER BY approved DESC,company.id LIMIT 2`, [organization,member]);
+    if (first && (!second || (first.approved && !second.approved))) companyId = first.id;
+  }
+  return { ...details, intro: { role, organization, companyId }, entries, skills, recommendations, articles };
 }

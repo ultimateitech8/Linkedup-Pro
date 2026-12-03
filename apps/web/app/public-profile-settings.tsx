@@ -38,8 +38,8 @@ export function PublicProfileSettings({ profile, action }: { profile: Me; action
     }
   }
 
-  return <section className="card content-card public-profile-settings">
-    <h2>Public profile</h2>
+  return <section id="public-profile" className="card content-card public-profile-settings" aria-labelledby="public-profile-heading">
+    <h2 id="public-profile-heading">Public profile</h2>
     <p className="body-copy">Share a profile link with people outside Linkedup Pro. Your name and headline appear when you publish it.</p>
     <form className="field-form" onSubmit={submit}>
       <label className="guest-check"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />

@@ -4,8 +4,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  BadgeCheck, BriefcaseBusiness, ChartNoAxesColumn, Check, ChevronRight, Clock3, Copy, Globe2, ImagePlus, Mail, MapPin,
-  Pencil, PenLine, Plus, Search, Sparkles, Star, UsersRound
+  BadgeCheck, BriefcaseBusiness, ChartNoAxesColumn, Check, ChevronDown, ChevronRight, Clock3, Copy, Globe2, ImagePlus, Mail, MapPin,
+  Pencil, PenLine, Plus, Search, Settings, Share2, Sparkles, Star, UsersRound
 } from 'lucide-react';
 import {
   Avatar, Dialog, Empty, FeedPost, HomeAside, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
@@ -14,7 +14,8 @@ import { useApiMutation, useApiResource } from './api-resource';
 import { numberText, type PersonalAnalytics } from './analytics-data';
 import { ago, day, type Action, type Dashboard, type Person, type Post, type View } from './data';
 import { PublicProfileSettings } from './public-profile-settings';
-import { ProfileRecords } from './profile-records';
+import { ProfileIntro } from './profile-intro';
+import { ProfileRecords, useProfileDetails } from './profile-records';
 import { profilePicture } from './profile-records-data';
 import { ScheduledFeed } from './scheduled-feed';
 import { HiringWorkspace, ScreeningAnswers } from './hiring-workspace';
@@ -35,7 +36,8 @@ export type NetworkPersonActions = {
 
 export type Modal =
   | { kind: 'create'; draft?: string; jobId?: number; initial?: 'media' | 'poll' | 'collaborate' }
-  | { kind: 'profile' | 'project' | 'demo' }
+  | { kind: 'profile'; focus?: 'headline' | 'about' | 'skills' }
+  | { kind: 'project' | 'demo' }
   | { kind: 'newJob'; company?: { id: number; name: string } }
   | { kind: 'job'; id: number }
   | { kind: 'report' | 'editJob'; id: number }
@@ -217,11 +219,57 @@ function LegacyProfile({ dashboard, show, action }: Props) {
   </>;
 }
 
+function ShareProfile({ memberId, publicPath }: { memberId: string; publicPath?: string }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyFallback, setCopyFallback] = useState('');
+
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) menu.current.open = false;
+    }
+    document.addEventListener('pointerdown',dismiss);
+    return () => document.removeEventListener('pointerdown',dismiss);
+  }, []);
+
+  async function copy() {
+    const url = new URL(publicPath ?? `/members/${encodeURIComponent(memberId)}`,window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setCopyFallback('');
+    } catch { setCopyFallback(url); }
+  }
+
+  return <details ref={menu} className="post-menu profile-share" onToggle={(event) => {
+    if (!event.currentTarget.open) { setCopied(false); setCopyFallback(''); }
+  }} onKeyDown={(event) => {
+    if (event.key === 'Escape' && event.currentTarget.open) {
+      event.preventDefault();
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector('summary')?.focus();
+    }
+  }}>
+    <summary className="button secondary"><Share2 size={16} aria-hidden="true" /> Share profile <ChevronDown size={14} aria-hidden="true" /></summary>
+    <div className="menu-panel profile-share-panel">
+      <button type="button" onClick={() => void copy()}><Copy size={16} aria-hidden="true" /> {publicPath ? 'Copy link' : 'Copy member link'}</button>
+      {publicPath && <Link href={publicPath} onClick={() => { if (menu.current) menu.current.open = false; }}>
+        <Globe2 size={16} aria-hidden="true" /> Preview public profile</Link>}
+      <Link href="/settings#public-profile" onClick={() => { if (menu.current) menu.current.open = false; }}>
+        <Settings size={16} aria-hidden="true" /> Visibility settings</Link>
+      {!publicPath && <p className="profile-share-note">Publish your profile to preview it and share it with guests.</p>}
+      <span className="sr-only" role="status">{copied ? 'Link copied.' : ''}</span>
+      {copied && <p className="profile-share-note" aria-hidden="true">Link copied.</p>}
+      {copyFallback && <label className="profile-share-note">Copy this address
+        <input aria-label="Profile link" readOnly value={copyFallback} onFocus={(event) => event.target.select()} /></label>}
+    </div>
+  </details>;
+}
+
 export function Profile({ dashboard, show, action, showPerson }: Props) {
   const me = dashboard.me;
   const [addSectionRequest,setAddSectionRequest] = useState(0);
   const [detailsRequest,setDetailsRequest] = useState(0);
-  const [copied,setCopied] = useState(false);
   const [memberAboutOpen,setMemberAboutOpen] = useState(false);
   const [photoViewerOpen,setPhotoViewerOpen] = useState(false);
   const [bannerBusy,setBannerBusy] = useState(false);
@@ -232,6 +280,8 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
   const [activityDraft,setActivityDraft] = useState<ProfileActivityType>('posts');
   const { snapshot: profileAnalytics } = useApiResource<PersonalAnalytics>('analytics/personal?days=30');
   const { snapshot: profileActivity, refresh: refreshActivity } = useApiResource<ProfileActivity>('profile/activity');
+  const detailsResource = useProfileDetails(me.id,Date.parse(me.profileUpdatedAt));
+  const details = detailsResource.snapshot && 'data' in detailsResource.snapshot ? detailsResource.snapshot.data : undefined;
   const activityMutation = useApiMutation();
   const suggestions = dashboard.people.filter((person) => person.connection !== 'connected').slice(0,3);
   const fallbackActivity = dashboard.posts.filter((post) => !post.company && post.author.id === me.id).slice(0,3).map((post) => ({
@@ -242,45 +292,22 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
   const activityItems = (activityData?.items ?? fallbackActivity).slice(0,3);
   const publicProjects = dashboard.projects.filter((project) => project.isPublic !== false);
   const strengthItems = [
-    { label: 'Add a profile photo', complete: Boolean(me.image) },
-    { label: 'Write a professional headline', complete: Boolean(me.headline.trim()) },
-    { label: 'Add an About summary', complete: Boolean(me.about.trim()) },
-    { label: 'List your key skills', complete: me.skills.length > 0 },
-    { label: 'Feature a project', complete: publicProjects.length > 0 }
+    { label: 'Add a profile photo', complete: Boolean(me.image), open: () => setDetailsRequest((value) => value + 1) },
+    { label: 'Write a professional headline', complete: Boolean(me.headline.trim()), open: () => show({ kind: 'profile', focus: 'headline' }) },
+    { label: 'Add an About summary', complete: Boolean(me.about.trim()), open: () => show({ kind: 'profile', focus: 'about' }) },
+    { label: 'List your key skills', complete: me.skills.length > 0, open: () => show({ kind: 'profile', focus: 'skills' }) },
+    { label: 'Feature a project', complete: publicProjects.length > 0, open: () => show({ kind: 'project' }) }
   ];
   const strength = Math.round(strengthItems.filter((item) => item.complete).length / strengthItems.length * 100);
-  const suggestionCatalog = [
-    { id: 'photo', title: 'Add a professional photo', copy: 'Help people recognize you across LinkedUp.', complete: Boolean(me.image), target: 'details' as const, Icon: ImagePlus },
-    { id: 'headline', title: 'Strengthen your headline', copy: 'Summarize your role and the value you bring.', complete: Boolean(me.headline.trim()), target: 'profile' as const, Icon: PenLine },
-    { id: 'about', title: 'Tell your professional story', copy: 'Add an About section that highlights your experience.', complete: Boolean(me.about.trim()), target: 'profile' as const, Icon: Sparkles },
-    { id: 'skills', title: 'Show your strongest skills', copy: 'Skills help your profile appear in relevant searches.', complete: me.skills.length > 0, target: 'profile' as const, Icon: BadgeCheck },
-    { id: 'project', title: 'Feature your best work', copy: 'Add a project and explain the contribution you made.', complete: publicProjects.length > 0, target: 'project' as const, Icon: Star }
-  ];
-  const missingSuggestions = suggestionCatalog.filter((item) => !item.complete).slice(0,3);
-  const profileSuggestions = missingSuggestions.length ? missingSuggestions : [{
-    id: 'refresh', title: 'Keep your profile fresh', copy: 'Review your details and add your latest achievement.',
-    complete: false, target: 'profile' as const, Icon: Sparkles
-  }];
-  const profilePath = `/people/${encodeURIComponent(me.publicSlug ?? me.id)}`;
+  const nextSuggestion = strengthItems.find((item) => !item.complete);
+  const publicPath = me.publicProfile ? `/people/${encodeURIComponent(me.publicSlug ?? me.id)}` : undefined;
+  const contactEmail = details?.contactEmail || me.email;
   const joinedLabel = new Intl.DateTimeFormat('en',{ month: 'long', year: 'numeric' }).format(new Date(me.joinedAt));
 
   useEffect(() => {
     if (activityData) setActivityDraft(activityData.selected);
   }, [activityData]);
   useEffect(() => setBannerReady(me.hasBanner),[me.hasBanner]);
-
-  async function copyProfile() {
-    try {
-      await navigator.clipboard.writeText(new URL(profilePath,window.location.origin).href);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false),1800);
-    } catch { setCopied(false); }
-  }
-
-  function openSuggestion(target: 'details' | 'profile' | 'project') {
-    if (target === 'details') setDetailsRequest((value) => value + 1);
-    else show({ kind: target });
-  }
 
   async function saveActivityPreference() {
     const saved = await activityMutation.save('profile/activity',{ type: activityDraft },'PATCH');
@@ -326,8 +353,6 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
             </button>
           </div>
           <div className="profile-page-hero-body">
-            <button className="icon-btn profile-hero-edit-icon" type="button" aria-label="Edit profile" title="Edit profile"
-              onClick={() => show({ kind: 'profile' })}><Pencil size={18} /></button>
             {me.image ? <button className="avatar-border profile-photo-trigger" type="button" onClick={() => setPhotoViewerOpen(true)}
               aria-label={`Open ${me.name}'s profile photo`} title="View profile photo"><Avatar person={me} size={104} /></button> :
               <div className="avatar-border"><Avatar person={me} size={104} /></div>}
@@ -335,32 +360,36 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
               <h1><button type="button" className="profile-member-name" onClick={() => setMemberAboutOpen(true)}
                 aria-label={`About ${me.name}`} title="About this member">{me.name}</button>
                 {me.publicProfile && <BadgeCheck size={20} aria-label="Public profile" />}</h1>
-              <p>{me.headline || 'Linkedup Pro member'}</p>
+              <ProfileIntro headline={me.headline} location={me.location} details={details} />
               <div className="profile-page-meta">
-                {me.location && <span><MapPin size={15} /> {me.location}</span>}
-                <span>{me.connections} {me.connections === 1 ? 'connection' : 'connections'}</span>
-                <span>{publicProjects.length} public {publicProjects.length === 1 ? 'project' : 'projects'}</span>
+                <Link href="/network?tab=connections">{me.connections} {me.connections === 1 ? 'connection' : 'connections'}</Link>
+                <Link href="#featured-work">{publicProjects.length} public {publicProjects.length === 1 ? 'project' : 'projects'}</Link>
               </div>
             </div>
             <div className="profile-page-actions">
               <button className="button primary" onClick={() => show({ kind: 'profile' })}><Pencil size={16} /> Edit profile</button>
               <button className="button secondary" onClick={() => setAddSectionRequest((value) => value + 1)}><Plus size={17} /> Add section</button>
-              <button className="button secondary" onClick={() => void copyProfile()}><Copy size={16} /> {copied ? 'Copied' : 'Copy link'}</button>
+              <ShareProfile memberId={me.id} publicPath={publicPath} />
             </div>
           </div>
         </section>
 
-        <section className="card content-card profile-suggestions-card">
-          <div className="profile-suggestions-heading"><div><h2>Suggested for you</h2><p>Personalized ways to make your profile stronger.</p></div>
-            <span><Sparkles size={15} /> Private to you</span></div>
-          <div className="profile-suggestions-grid">{profileSuggestions.map(({ id, title, copy, target, Icon }) => <article key={id}>
-            <span className="profile-suggestion-icon"><Icon size={20} /></span>
-            <div><h3>{title}</h3><p>{copy}</p></div>
-            <button className="button secondary compact" onClick={() => openSuggestion(target)}>
-              {target === 'project' ? 'Add project' : target === 'details' ? 'Add photo' : 'Update profile'}
-            </button>
-          </article>)}</div>
+        <section className="card content-card profile-page-about">
+          <div className="section-heading"><div><h2>About</h2><p className="body-copy">{me.about || 'Add a short summary about your experience, interests, and the work you want to be known for.'}</p></div>
+            <button className="icon-btn" aria-label="Edit About" onClick={() => show({ kind: 'profile', focus: 'about' })}><Pencil size={17} /></button></div>
         </section>
+
+        <section id="featured-work" className="card content-card profile-featured-work" aria-labelledby="featured-work-heading" tabIndex={-1}>
+          <div className="section-heading"><div><h2 id="featured-work-heading"><Star size={19} /> Featured work</h2><p className="muted">Projects that demonstrate your contribution.</p></div>
+            <button className="button secondary compact" onClick={() => show({ kind: 'project' })}><Plus size={17} /> Add project</button></div>
+          {dashboard.projects.length ? <div className="profile-project-grid">{dashboard.projects.map((project) => <ProjectItem project={project} key={project.id} />)}</div> :
+            <p className="muted profile-empty-copy">Add work you’re proud of and describe what you contributed.</p>}
+        </section>
+
+        {nextSuggestion && <section className="card profile-next-suggestion" aria-labelledby="profile-suggestion-heading">
+          <h2 id="profile-suggestion-heading"><Sparkles size={16} /> Suggested for you</h2>
+          <button type="button" className="text-link" onClick={nextSuggestion.open}>{nextSuggestion.label}<ChevronRight size={15} /></button>
+        </section>}
 
         <section className="card content-card profile-analytics-card">
           <div className="profile-analytics-heading"><div><h2><ChartNoAxesColumn size={19} /> Analytics</h2>
@@ -375,12 +404,7 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
           </dl>}
         </section>
 
-        <section className="card content-card profile-page-about">
-          <div className="section-heading"><div><h2>About</h2><p className="body-copy">{me.about || 'Add a short summary about your experience, interests, and the work you want to be known for.'}</p></div>
-            <button className="icon-btn" aria-label="Edit About" onClick={() => show({ kind: 'profile' })}><Pencil size={17} /></button></div>
-        </section>
-
-        <ProfileRecords id={me.id} viewer={me.id} action={action} hasPhoto={Boolean(me.image)}
+        <ProfileRecords id={me.id} viewer={me.id} action={action} resource={detailsResource} hasPhoto={Boolean(me.image)}
           showOwnActions={false} hideContact addRequest={addSectionRequest} detailsRequest={detailsRequest} />
 
         {!!dashboard.pendingProjects.length && <section className="card content-card"><h2>Verification requests</h2>
@@ -388,13 +412,6 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
             <p><strong>{project.owner}</strong> asked you to confirm their work.</p><ProjectItem project={project} />
             <button className="button secondary" onClick={() => action(`projects/${project.id}/verify`, {}, 'Contribution confirmed')}><Check size={17} /> Confirm contribution</button>
           </div>)}</section>}
-
-        <section className="card content-card profile-featured-work">
-          <div className="section-heading"><div><h2><Star size={19} /> Featured work</h2><p className="muted">Projects that demonstrate your contribution.</p></div>
-            <button className="button secondary compact" onClick={() => show({ kind: 'project' })}><Plus size={17} /> Add project</button></div>
-          {dashboard.projects.length ? <div className="profile-project-grid">{dashboard.projects.map((project) => <ProjectItem project={project} key={project.id} />)}</div> :
-            <p className="muted profile-empty-copy">Add work you’re proud of and describe what you contributed.</p>}
-        </section>
 
         <section className="card content-card profile-activity-card">
           <div className="section-heading"><div><h2><Sparkles size={19} /> Activity</h2><p className="muted">
@@ -415,20 +432,24 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
       </div>
 
       <aside className="profile-page-aside" aria-label="Profile insights">
-        <section className="card profile-side-card">
-          <div className="profile-side-heading"><span><ChartNoAxesColumn size={19} /> Profile strength</span><strong>{strength}%</strong></div>
+        <details className="card profile-side-card profile-strength-card">
+          <summary className="profile-side-heading">
+            <span>{strength === 100 ? <><Check size={19} /> Profile complete</> : <><ChartNoAxesColumn size={19} /> Profile strength</>}</span>
+            <span className="profile-strength-summary">{strength < 100 && <strong>{strength}%</strong>}<ChevronDown size={16} aria-hidden="true" /></span>
+          </summary>
           <div className="profile-strength-track" role="progressbar" aria-label="Profile strength" aria-valuemin={0} aria-valuemax={100} aria-valuenow={strength}>
             <span style={{ width: `${strength}%` }} /></div>
           <ul className="profile-strength-list">{strengthItems.map((item) => <li key={item.label} className={item.complete ? 'complete' : ''}>
-            <span><Check size={14} /></span>{item.label}</li>)}</ul>
-        </section>
+            <span aria-hidden="true"><Check size={14} /></span>
+            {item.complete ? <><span className="sr-only">Completed </span>{item.label}</> :
+              <button type="button" className="text-link" onClick={item.open}>{item.label}</button>}</li>)}</ul>
+        </details>
 
         <section className="card profile-side-card">
           <div className="profile-side-heading"><span><BriefcaseBusiness size={19} /> Contact info</span>
             <button className="text-link" onClick={() => setDetailsRequest((value) => value + 1)}><Pencil size={14} /> Edit</button></div>
-          <div className="profile-contact-list"><a href={`mailto:${me.email}`}><Mail size={17} /><span>{me.email}</span></a>
-            {me.location && <p><MapPin size={17} /><span>{me.location}</span></p>}
-            {me.publicProfile && <Link href={profilePath}><Globe2 size={17} /><span>View public profile</span></Link>}</div>
+          <div className="profile-contact-list"><a href={`mailto:${contactEmail}`}><Mail size={17} /><span>{contactEmail}</span></a>
+            {details?.website && <a href={details.website} target="_blank" rel="noopener noreferrer"><Globe2 size={17} /><span>{details.website}</span></a>}</div>
         </section>
 
         <section className="card profile-side-card">

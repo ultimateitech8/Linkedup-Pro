@@ -7,8 +7,9 @@ import { BadgeCheck, Bell, BriefcaseBusiness, Camera, Clock, MessageSquare, Plus
 import { useApiMutation, useApiResource } from './api-resource';
 import { Avatar, Dialog, Empty, JobListItem } from './components';
 import { day, type Action, type Dashboard } from './data';
-import { companyPermissions, companySizes, type CompanyDetail, type CompanyMember, type CompanyPage, type CompanyPermission, type TeamProject } from './company-data';
+import { companyPermissions, companySizes, type CompanyDetail, type CompanyMember, type CompanyPage, type CompanyPermission, type CompanyResponse, type TeamProject } from './company-data';
 import { salaryCurrencies, workModes } from './job-listing-fields';
+import { companyJobHref } from './public-data';
 
 type DirectoryPage = { items: CompanyPage[]; next: number | null };
 
@@ -75,8 +76,9 @@ export function CompanyDirectory({ view, revision, card }: {
   </div>;
 }
 
-export function CompanyJobList({ detail, dashboard, run, manageJobs, postJob }: {
+export function CompanyJobList({ detail, dashboard, run, manageJobs, postJob, busy, management = false }: {
   detail: CompanyDetail; dashboard: Dashboard; run: Action; manageJobs: () => void; postJob: () => void;
+  busy: boolean; management?: boolean;
 }) {
   const [mode,setMode] = useState('');
   const [salary,setSalary] = useState('');
@@ -85,31 +87,45 @@ export function CompanyJobList({ detail, dashboard, run, manageJobs, postJob }: 
   const [notice,setNotice] = useState('');
   const alert = useApiMutation();
   const { company } = detail;
+  const candidate = !management && !company.permissions.hiring;
+  const { snapshot: alerts, refresh: refreshAlerts } = useApiResource<{
+    id:number; companyId:number | null; q:string; location:string; mode:string; type:string;
+  }[]>(candidate ? 'job-alerts' : null);
+  const currentAlert = alerts && 'data' in alerts ? alerts.data.find((item) =>
+    item.companyId === company.id && !item.q && !item.location && !item.mode && !item.type) : undefined;
   const jobs = detail.jobs.filter((job) => (!mode || mode === job.workMode) &&
     (!salary || (job.salaryMin !== null && job.salaryCurrency === currency && job.salaryMin >= Number(salary))));
   return <div className="column-stack">
     <div className="section-heading group-section-heading"><h2>Open jobs</h2><div className="company-row-actions">
-      {company.permissions.hiring ? <>
-        <button className="button secondary compact" onClick={manageJobs}>Manage jobs</button>
+      {management ? <>
+        <button className="button secondary compact" onClick={manageJobs}>Manage applicants</button>
         <button className="button primary compact" onClick={postJob}><Plus size={17} /> Post a job</button>
-      </> : <>
-        <button className="button secondary compact" type="button" disabled={alert.busy || !!notice} onClick={async () => {
-          if (await alert.save('job-alerts',{companyId:company.id})) setNotice('Job alert created');
-        }}><Bell size={16} /> {notice || 'Create job alert'}</button>
-        <button className="button primary compact" type="button" aria-pressed={detail.interested} onClick={() =>
+      </> : candidate && <>
+        <button className="button secondary compact" type="button" aria-pressed={Boolean(currentAlert)}
+          disabled={alert.busy || !alerts || 'error' in alerts} onClick={async () => {
+            setNotice('');
+            const saved = currentAlert ? await alert.save(`job-alerts/${currentAlert.id}`,{},'DELETE') :
+              await alert.save('job-alerts',{companyId:company.id});
+            if (saved) { setNotice(currentAlert ? 'Job alert turned off.' : 'Job alert created.'); refreshAlerts(); }
+          }}><Bell size={16} /> {currentAlert ? 'Job alert on' : 'Create job alert'}</button>
+        <button className="button primary compact" type="button" disabled={busy} aria-pressed={detail.interested} onClick={() =>
           void run(`companies/${company.id}/interest`,{ active:!detail.interested },detail.interested ? 'Interest withdrawn' : 'Interest shared privately')}>
           {detail.interested ? 'Withdraw interest' : 'I’m interested'}
         </button>
       </>}
     </div></div>
-    {!company.permissions.hiring && <p className="muted">Only this company’s hiring team can see your interest.</p>}
+    {candidate && <p className="muted">Interest is shared privately with the hiring team.</p>}
+    {notice && <p className="form-status" role="status">{notice}</p>}
+    {alerts && 'error' in alerts && <p className="form-error" role="alert">{alerts.error} <button className="text-link" onClick={refreshAlerts}>Try again</button></p>}
     {alert.error && <p className="form-error" role="alert">{alert.error}</p>}
+    {detail.response && <CompanyHiringHistory history={detail.response} />}
     <div className="card company-search-filters">
       <label>Work mode<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="">Any</option>{workModes.map((value) => <option key={value}>{value}</option>)}</select></label>
       <label>Annual minimum<input type="number" min={0} value={salary} placeholder="Any amount" onChange={(event) => setSalary(event.target.value)} /></label>
       <label>Currency<select value={currency} onChange={(event) => setCurrency(event.target.value)}>{salaryCurrencies.map((value) => <option key={value}>{value}</option>)}</select></label>
     </div>
     {jobs.length ? <div className="jobs-grid">{jobs.map((job) => <JobListItem key={job.id} job={job} saving={saving===job.id}
+      companySource={!management ? { source: 'jobs' } : undefined}
       application={dashboard.applications.find((item) => item.jobId===job.id)} save={async () => {
         setSaving(job.id);
         try { await run(`jobs/${job.id}/save`,{ active:!job.saved },job.saved ? 'Job removed from saved' : 'Job saved'); }
@@ -119,29 +135,32 @@ export function CompanyJobList({ detail, dashboard, run, manageJobs, postJob }: 
 }
 
 const lifeFields = { benefits: 'Benefits', workPolicy: 'Flexible work policy', hiringProcess: 'Hiring process and interview stages', employeeStories: 'Employee stories' } as const;
-export function CompanyLife({ detail, refresh }: { detail: CompanyDetail; refresh: () => void }) {
+export function CompanyHiringHistory({ history }: { history: CompanyResponse }) {
+  return <section className="card content-card company-hiring-response"><Clock size={20} aria-hidden="true" /><div><h3>Company response history</h3>
+    <p>{history.responseRate}% received a hiring update{history.medianHours !== null && ` · Median first response ${history.medianHours} hours`}.</p>
+    <small>Based on {history.sampleSize} Linkedup Pro applications submitted 14 to 90 days ago.</small></div></section>;
+}
+
+export function CompanyLife({ detail, refresh, management = false }: { detail: CompanyDetail; refresh: () => void; management?: boolean }) {
   const [editing,setEditing] = useState(false);
   const mutation = useApiMutation();
-  const { company, life, photos, response } = detail;
+  const { company, life, photos } = detail;
   const fields = Object.entries(lifeFields) as [keyof typeof lifeFields,string][];
   const filled = fields.filter(([field]) => life[field]);
   return <div className="column-stack">
     <div className="section-heading"><h2>Life at {company.name}</h2>
-      {company.permissions.content && <button type="button" className="button secondary compact" onClick={() => setEditing(true)}>Edit Life page</button>}</div>
+      {management && <button type="button" className="button secondary compact" onClick={() => setEditing(true)}>Edit Life page</button>}</div>
     {company.culture && <section className="card content-card"><h3>Culture</h3><p className="body-copy">{company.culture}</p></section>}
     {filled.length > 0 && <div className="company-life-grid">{filled.map(([field,label]) =>
       <section className="card content-card" key={field}><h3>{label}</h3><p className="body-copy">{life[field]}</p></section>)}</div>}
-    {response && <section className="card content-card company-hiring-response"><Clock size={20} /><div><h3>Application response history</h3>
-      <p>{response.responseRate}% received a hiring update{response.medianHours !== null && ` · Median first response ${response.medianHours} hours`}.</p>
-      <small>Based on {response.sampleSize} Linkedup Pro applications submitted 14 to 90 days ago.</small></div></section>}
     {photos.length > 0 && <div className="company-photo-grid">{photos.map((photo) => <figure key={photo.id}>
       <img src={`/api/companies/${company.id}/life/photos/${photo.id}`} alt={photo.alt} loading="lazy" />
-      {company.permissions.content && <button type="button" className="text-link" disabled={mutation.busy} onClick={async () => {
+      {management && <button type="button" className="text-link" disabled={mutation.busy} onClick={async () => {
         if (await mutation.save(`companies/${company.id}/life/photos/${photo.id}`,{},'DELETE')) refresh();
       }}>Remove photo</button>}
     </figure>)}</div>}
-    {!company.culture && !filled.length && !photos.length && !response && <Empty title="This company hasn’t added its Life page yet" />}
-    {company.permissions.content && photos.length<8 && <form className="card content-card field-form" onSubmit={async (event) => {
+    {!company.culture && !filled.length && !photos.length && <Empty title="This company hasn’t added its Life page yet" />}
+    {management && photos.length<8 && <form className="card content-card field-form" onSubmit={async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
       if (await mutation.save(`companies/${company.id}/life/photos`,new FormData(form))) { form.reset(); refresh(); }
@@ -162,23 +181,28 @@ export function CompanyLife({ detail, refresh }: { detail: CompanyDetail; refres
   </div>;
 }
 
-export function TeamProjectCard({ project }: { project: TeamProject }) {
+export function TeamProjectCard({ project, showJob = true }: { project: TeamProject; showJob?: boolean }) {
   return <article className="card content-card company-team-project">
     <span className="status green"><BadgeCheck size={15} /> Confirmed by {project.verifier}</span>
     <h3>{project.title}</h3><p className="muted">{project.name}</p><p className="body-copy">{project.contribution}</p>
     <div className="company-row-actions">
       {project.url && /^https?:\/\//i.test(project.url) && <a className="text-link" href={project.url} target="_blank" rel="noreferrer">View work</a>}
-      {project.jobId && <Link className="text-link" href={`/jobs/${project.jobId}`}><BriefcaseBusiness size={15} /> Related job</Link>}
+      {showJob && project.jobId && <Link className="text-link" prefetch={false} href={companyJobHref(project.jobId,{ source: 'project', itemId: project.id })}>
+        <BriefcaseBusiness size={15} /> {project.jobTitle || 'Related job'}</Link>}
     </div>
   </article>;
 }
 
-export function CompanyProjects({ detail, dashboard, refresh }: { detail:CompanyDetail; dashboard:Dashboard; refresh:() => void }) {
+export function CompanyProjects({ detail, dashboard, refresh, management = false }: {
+  detail: CompanyDetail; dashboard: Dashboard; refresh: () => void; management?: boolean;
+}) {
   const { company, teamProjects } = detail;
   const mutation = useApiMutation();
   const path = `companies/${company.id}/team-projects`;
-  const { snapshot, refresh: updateQueue } = useApiResource<(TeamProject & { approved: boolean })[]>(company.permissions.content ? path : null);
-  const projects = ['owner','admin','employee'].includes(company.role) ? dashboard.projects.filter((item) => item.verifiedAt && item.isPublic) : [];
+  const canReview = management && company.permissions.content;
+  const { snapshot, refresh: updateQueue } = useApiResource<(TeamProject & { approved: boolean })[]>(canReview ? path : null);
+  const [submitted, setSubmitted] = useState(false);
+  const projects = management ? dashboard.projects.filter((item) => item.verifiedAt && item.isPublic) : [];
   const queue = snapshot && 'data' in snapshot ? snapshot.data : [];
   function changed() { updateQueue(); refresh(); }
 
@@ -189,11 +213,16 @@ export function CompanyProjects({ detail, dashboard, refresh }: { detail:Company
     {projects.length>0 && <form className="card content-card field-form" onSubmit={async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
-      if (await mutation.save(path,{project:Number(new FormData(form).get('project'))})) { form.reset(); changed(); }
+      if (await mutation.save(path,{project:Number(new FormData(form).get('project'))})) { form.reset(); setSubmitted(true); changed(); }
     }}><h3>Submit a project for review</h3><label>Verified public project<select name="project" required defaultValue="">
       <option value="">Choose a project</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-    </select></label><button className="button secondary compact" disabled={mutation.busy}>Submit project</button></form>}
-    {company.permissions.content && <section className="card content-card column-stack">
+    </select></label><button className="button secondary compact" disabled={mutation.busy}>Submit project</button>
+      {submitted && <p className="form-status" role="status">Project submitted for review.</p>}
+    </form>}
+    {management && !projects.length && <section className="card content-card"><h3>Submit a project for review</h3>
+      <p className="body-copy">Add a public project to your profile and have a collaborator confirm your contribution.</p>
+      <Link className="text-link" href="/profile#featured-work">View your projects</Link></section>}
+    {canReview && <section className="card content-card column-stack">
       <h3>Project reviews</h3>
       {!snapshot && <p className="muted">Loading project reviews…</p>}
       {snapshot && 'error' in snapshot && <p className="form-error" role="alert">{snapshot.error}</p>}
@@ -240,19 +269,20 @@ export function CompanyPermissions({ company, member, onChanged }: {
 type Thread = { id:number; topic:string; member:string; own:boolean; preview:string; updatedAt:string };
 type Conversation = { own:boolean; topic:string; member:string; messages: { id:number; body:string; asCompany:boolean; createdAt:string }[] };
 
-export function CompanyInbox({ company }: { company:CompanyPage }) {
+export function CompanyInbox({ company, management, compose = false }: { company:CompanyPage; management: boolean; compose?: boolean }) {
   const [selected,setSelected] = useState<number>();
-  const [writing,setWriting] = useState(false);
+  const [writing,setWriting] = useState(compose);
   const mutation = useApiMutation();
   const path = `companies/${company.id}/inbox`;
-  const { snapshot, refresh } = useApiResource<Thread[]>(path,undefined,true);
+  const { snapshot, refresh } = useApiResource<Thread[]>(`${path}?scope=${management ? 'company' : 'personal'}`,undefined,true);
   const { snapshot: thread, refresh: reload } = useApiResource<Conversation>(selected ? `${path}/${selected}` : null,undefined,!!selected);
   const list = snapshot && 'data' in snapshot ? snapshot.data : [];
   const conversation = thread && 'data' in thread ? thread.data : undefined;
+  const Heading = management ? 'h2' : 'h1';
 
   return <div className="column-stack">
-    <div className="section-heading"><h2>{company.permissions.content || company.permissions.hiring ? 'Company inbox' : 'Messages to ' + company.name}</h2>
-      <button className="button primary compact" type="button" onClick={() => setWriting(true)}><MessageSquare size={16} /> New enquiry</button></div>
+    <div className="section-heading"><Heading>{management ? 'Company inbox' : 'Messages to ' + company.name}</Heading>
+      {!management && <button className="button primary compact" type="button" onClick={() => setWriting(true)}><MessageSquare size={16} /> New enquiry</button>}</div>
     {snapshot && 'error' in snapshot && <p className="form-error" role="alert">{snapshot.error}</p>}
     {!snapshot && <p className="muted" role="status">Loading messages…</p>}
     {snapshot && 'data' in snapshot && !list.length && <Empty title="No conversations yet" />}

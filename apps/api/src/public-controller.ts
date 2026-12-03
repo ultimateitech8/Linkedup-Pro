@@ -5,8 +5,9 @@ import { currentUser, positiveId, read } from './access.js';
 import { managesJob } from './company-access.js';
 import { companyImage } from './companies.js';
 import { verifiedCompany } from './company-verification.js';
+import { companyJobProjects, companyPageProjects, companyResponseHistory } from './company-workspace.js';
 import { db, demoMode, emailEnabled, inviteOnly, loginProviders } from './database.js';
-import { openJob, similarJobs } from './jobs-query.js';
+import { hiringListingFields, openJob, publishedJob, similarJobs } from './jobs-query.js';
 import { jobEmploymentTypes, jobWorkModes } from './job-skills.js';
 import { profileArticles, profileEntries, profileImage, profileMediaKinds, profileRecommendations, profileSkills } from './profile-details.js';
 
@@ -21,15 +22,19 @@ const jobFilters = filters.extend({ workMode: jobWorkModes.optional(), employmen
 const publicJobFields = `
   j.id,j.title,COALESCE(c.name,j.company) AS company,
   CASE WHEN c.publicly_listed THEN c.id END AS "companyId",
+  CASE WHEN c.publicly_listed THEN c.slug END AS "companySlug",
   (c.publicly_listed IS TRUE AND c.logo IS NOT NULL) AS "hasLogo",
-  j.location,j.work_mode AS "workMode",j.employment_type AS "employmentType",j.created_at AS "createdAt"
+  j.location,j.work_mode AS "workMode",j.employment_type AS "employmentType",j.created_at AS "createdAt",
+  j.application_deadline::text AS "applicationDeadline"
 `;
 const publicJobs = 'FROM jobs j LEFT JOIN professional_companies c ON c.id=j.company_id';
 const openPublicJobs = `j.publicly_listed AND ${openJob}`;
 const companyFields = `
-  c.id,c.name,c.industry,c.headquarters,c.workplace,c.logo IS NOT NULL AS "hasLogo",${verifiedCompany} AS verified,
+  c.id,c.slug,c.name,c.industry,c.headquarters,c.workplace,c.logo IS NOT NULL AS "hasLogo",${verifiedCompany} AS verified,
   (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND ${openPublicJobs}) AS "openRoles"
 `;
+const companyKey = z.string().max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+const byCompanyKey = '(c.slug=$1 OR c.id::text=$1)';
 
 function pageOf<T>(rows: T[], limit: number) {
   return { items: rows.slice(0, limit), hasMore: rows.length > limit };
@@ -67,15 +72,19 @@ export class PublicController {
     const member = await currentUser(request);
     const result = await db.query(`
       SELECT ${publicJobFields}, j.description,j.salary,j.required_skills AS "requiredSkills",j.response_date::text AS "responseDate",
+        ${hiringListingFields},
         ${verifiedCompany} AS "companyVerified",
         j.apply_url AS "applyUrl",j.screening_questions AS "screeningQuestions",j.experience_level AS "experienceLevel",
         COALESCE(${managesJob('$2')},false) AS "canManage",
         EXISTS(SELECT 1 FROM saved_jobs s WHERE s.job_id=j.id AND s.user_id=$2) AS saved,
         EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.user_id=$2) AS applied
-      ${publicJobs} WHERE j.id=$1 AND ${openPublicJobs}
+      ${publicJobs} WHERE j.id=$1 AND j.publicly_listed AND ${publishedJob}
     `, [jobId, member?.id ?? null]);
     if (!result.rows[0]) throw new NotFoundException('This public listing is unavailable.');
-    return { ...result.rows[0], similarJobs: await similarJobs(jobId,true) };
+    const job = result.rows[0];
+    const [suggestions, teamProjects, companyResponse] = await Promise.all([similarJobs(jobId,true),
+      companyJobProjects(jobId,true), job.companyId ? companyResponseHistory(job.companyId) : null]);
+    return { ...job, similarJobs: suggestions, teamProjects, companyResponse };
   }
 
   @Get('companies')
@@ -90,23 +99,33 @@ export class PublicController {
     return pageOf(result.rows, limit);
   }
 
+  @Get('companies/:id/route')
+  async companyRoute(@Req() request: Request, @Param('id') id: string) {
+    const member = await currentUser(request);
+    const { rows: [company] } = await db.query<{ id: number; slug: string }>(`SELECT c.id,c.slug FROM professional_companies c
+      WHERE ${byCompanyKey} AND (c.publicly_listed OR $2::boolean)`, [read(companyKey,id), Boolean(member)]);
+    if (!company) throw new NotFoundException('This company page is unavailable.');
+    return company;
+  }
+
   @Get('companies/:id')
   async company(@Req() request: Request, @Param('id') id: string) {
-    const companyId = read(positiveId, id);
     const member = await currentUser(request);
-    const result = await db.query(`
-      SELECT ${companyFields},c.description,c.size,c.locations,c.website,c.culture,
+    const result = await db.query<{ id: number }>(`
+      SELECT ${companyFields},c.tagline,c.description,c.size,c.locations,c.website,c.culture,
         c.banner IS NOT NULL AS "hasBanner",c.banner_alt AS "bannerAlt",
         EXISTS(SELECT 1 FROM company_followers f WHERE f.company_id=c.id AND f.user_id=$2) AS following
-      FROM professional_companies c WHERE c.id=$1 AND c.publicly_listed
-    `, [companyId, member?.id ?? null]);
-    if (!result.rows[0]) throw new NotFoundException('This public company page is unavailable.');
-    const jobs = await db.query(`
+      FROM professional_companies c WHERE ${byCompanyKey} AND c.publicly_listed
+    `, [read(companyKey, id), member?.id ?? null]);
+    const company = result.rows[0];
+    if (!company) throw new NotFoundException('This public company page is unavailable.');
+    const companyId = company.id;
+    const [jobs, teamProjects, companyResponse] = await Promise.all([db.query(`
       SELECT ${publicJobFields} ${publicJobs}
       WHERE c.id=$1 AND c.publicly_listed AND ${openPublicJobs}
       ORDER BY j.created_at DESC,j.id DESC LIMIT 100
-    `, [companyId]);
-    return { company: result.rows[0], jobs: jobs.rows };
+    `, [companyId]), companyPageProjects(companyId,true), companyResponseHistory(companyId)]);
+    return { company: result.rows[0], jobs: jobs.rows, teamProjects, companyResponse };
   }
 
   @Get('companies/:id/media/:kind')

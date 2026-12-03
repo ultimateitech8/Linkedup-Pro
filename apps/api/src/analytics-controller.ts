@@ -43,10 +43,12 @@ export class AnalyticsController {
   }
 
   @Get('companies')
-  async companies(@Req() request: Request, @Query('days') days: unknown) {
+  async companies(@Req() request: Request, @Query('days') days: unknown, @Query('company') company: unknown) {
     const user = await requireUser(request);
     const range = read(period, days);
-    return companyAnalytics(user.id, range, await reportScope(user.id, range, 'businessHistory'));
+    const requested = read(positiveId.optional(),company);
+    const scope = await reportScope(user.id, range, 'businessHistory');
+    return companyAnalytics(user.id,range,requested ? (scope ? scope.filter((id) => id===requested) : [requested]) : scope);
   }
 
   @Get('hiring')

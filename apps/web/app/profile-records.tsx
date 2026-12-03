@@ -157,17 +157,23 @@ function Recommend({ id, body, action, refresh }: { id: string; body?: string; a
   </form>;
 }
 
-export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto = false, close,
-  showOwnActions = true, addRequest = 0, detailsRequest = 0, hideContact = false }: {
+export function useProfileDetails(id: string | null, revision?: number) {
+  return useApiResource<ProfileDetails>(id ? `profiles/${encodeURIComponent(id)}/details` : null,revision);
+}
+
+export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto = false, close, resource,
+  showOwnActions = true, addRequest = 0, detailsRequest = 0, hideContact = false, hideCareerStatus = false }: {
   id: string; viewer: string; action: Action; connected?: boolean; hasPhoto?: boolean; close?: () => void;
-  showOwnActions?: boolean; addRequest?: number; detailsRequest?: number; hideContact?: boolean;
+  resource?: ReturnType<typeof useProfileDetails>;
+  showOwnActions?: boolean; addRequest?: number; detailsRequest?: number; hideContact?: boolean; hideCareerStatus?: boolean;
 }) {
   const own = id === viewer;
   const [editor, setEditor] = useState<'details' | 'new' | { newKind: RecordKind } | ProfileEntry | null>(null);
   const [manageKind,setManageKind] = useState<RecordKind | null>(null);
   const [skillEditor,setSkillEditor] = useState<'add' | 'edit' | null>(null);
   const [busySkill, setBusySkill] = useState('');
-  const { snapshot, refresh } = useApiResource<ProfileDetails>(`profiles/${encodeURIComponent(id)}/details`);
+  const ownResource = useProfileDetails(resource ? null : id);
+  const { snapshot, refresh } = resource ?? ownResource;
   useEffect(() => {
     if (own && addRequest > 0) setEditor('new');
   }, [addRequest,own]);
@@ -178,6 +184,7 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
   if ('error' in snapshot) return <div className="card content-card"><p role="alert">{snapshot.error}</p>
     <button className="text-link" onClick={refresh}>Try again</button></div>;
   const details = snapshot.data;
+  const careerStatus = hideCareerStatus ? '' : details.careerStatus;
   const recommendation = details.recommendations.find((item) => item.authorId === viewer);
   return <div className="profile-records">
     {!own && details.hasBanner && <img className="profile-member-banner" src={profilePicture(id, 'banner')} alt="" />}
@@ -185,8 +192,8 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
       <button className="button secondary" onClick={() => setEditor('details')}><Pencil size={16} /> Profile details and photos</button>
       <button className="button primary" onClick={() => setEditor('new')}><Plus size={17} /> Add profile section</button>
     </div>}
-    {!hideContact && (details.contactEmail || details.website || details.careerStatus) && <section className="card content-card profile-entry-section">
-      {details.careerStatus && <span className="status green">{profileStatus[details.careerStatus]}</span>}
+    {!hideContact && (details.contactEmail || details.website || careerStatus) && <section className="card content-card profile-entry-section">
+      {careerStatus && <span className="status green">{profileStatus[careerStatus]}</span>}
       {(details.contactEmail || details.website) && <h2>Contact</h2>}
       {details.contactEmail && <a className="text-link" href={`mailto:${details.contactEmail}`}><Mail size={16} />{details.contactEmail}</a>}
       {details.website && <a className="text-link" href={details.website} target="_blank" rel="noopener noreferrer">Visit website</a>}

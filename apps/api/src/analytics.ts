@@ -1,5 +1,6 @@
 import { companyCapability, managesCompany, managesJob } from './company-access.js';
 import { db } from './database.js';
+import { openJob } from './jobs-query.js';
 import { visiblePosts } from './posts.js';
 
 export type AnalyticsDays = 7 | 30 | 90;
@@ -107,11 +108,11 @@ export async function personalAnalytics(member: string, days: AnalyticsDays) {
 export async function companyAnalytics(member: string, days: AnalyticsDays, companies: number[] | null) {
   const range = analyticsRange(days);
   const [report, trackingSince] = await Promise.all([db.query(`SELECT c.id,c.name,c.industry,c.size,c.headquarters,
-    visitors.views,visitors.reach AS visitors,
+    visitors.views,visitors.reach AS visitors,funnel.traffic AS "hiringTraffic",
     followers.total AS followers,followers.added AS "newFollowers",
     posts.published AS updates,posts.impressions AS "updateImpressions",
     (SELECT count(*)::int FROM company_members m WHERE m.company_id=c.id AND m.role IN ('admin','employee')) AS "teamSize",
-    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND NOT j.closed AND j.moderation_hidden_at IS NULL) AS "openJobs",
+    (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND ${openJob}) AS "openJobs",
     (SELECT count(*)::int FROM jobs j WHERE j.company_id=c.id AND ${inTime('j.created_at')}) AS "newJobs",
     COALESCE((SELECT json_agg(location_counts) FROM (
       SELECT min(btrim(p.location)) AS location,count(*)::int AS followers
@@ -122,6 +123,33 @@ export async function companyAnalytics(member: string, days: AnalyticsDays, comp
   FROM professional_companies c
   CROSS JOIN LATERAL (SELECT count(*)::int AS views,count(DISTINCT v.viewer_id)::int AS reach
     FROM analytics_company_views v WHERE v.company_id=c.id AND ${inDays('v.day')}) visitors
+  CROSS JOIN LATERAL (
+    WITH visits AS MATERIALIZED (
+      SELECT viewer_id,source,item_id FROM analytics_company_job_visits v WHERE v.company_id=c.id AND ${inDays('v.day')}
+    ), conversions AS MATERIALIZED (
+      SELECT a.company_job_source AS source,a.company_job_source_item AS item_id FROM applications a
+      JOIN jobs listing ON listing.id=a.job_id WHERE listing.company_id=c.id AND ${inTime('a.created_at')}
+        AND a.company_job_source IS NOT NULL
+    ), metrics AS (
+      SELECT source,item_id,count(DISTINCT viewer_id)::int AS viewers,0 AS applications FROM visits GROUP BY source,item_id
+      UNION ALL SELECT source,item_id,0,count(*)::int FROM conversions GROUP BY source,item_id
+    ), popular AS (
+      SELECT source,item_id,sum(viewers)::int AS viewers,sum(applications)::int AS applications
+      FROM metrics WHERE item_id>0 GROUP BY source,item_id ORDER BY applications DESC,viewers DESC,source,item_id LIMIT 8
+    ) SELECT jsonb_build_object(
+      'jobVisitors',(SELECT count(DISTINCT viewer_id)::int FROM visits),
+      'applications',(SELECT count(*)::int FROM conversions),
+      'channels',(SELECT jsonb_agg(jsonb_build_object('source',channel.source,
+        'viewers',(SELECT count(DISTINCT viewer_id)::int FROM visits WHERE source=channel.source),
+        'applications',(SELECT count(*)::int FROM conversions WHERE source=channel.source)) ORDER BY channel.position)
+        FROM (VALUES ('overview',1),('jobs',2),('update',3),('project',4)) channel(source,position)),
+      'items',COALESCE((SELECT jsonb_agg(jsonb_build_object('source',item.source,'itemId',item.item_id,
+        'label',COALESCE(NULLIF(left(post.body,100),''),project.title,initcap(item.source)||' #'||item.item_id),
+        'viewers',item.viewers,'applications',item.applications) ORDER BY item.applications DESC,item.viewers DESC,item.source,item.item_id)
+        FROM popular item LEFT JOIN posts post ON item.source='update' AND post.id=item.item_id AND ${visiblePosts}
+        LEFT JOIN projects project ON item.source='project' AND project.id=item.item_id AND project.is_public),'[]')
+    ) AS traffic
+  ) funnel
   CROSS JOIN LATERAL (SELECT count(*)::int AS total,count(*) FILTER (WHERE ${inTime('f.followed_at')})::int AS added
     FROM company_followers f WHERE f.company_id=c.id) followers
   CROSS JOIN LATERAL (
