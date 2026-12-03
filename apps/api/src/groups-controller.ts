@@ -3,7 +3,7 @@ import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
-import { changeMembership, createGroup, getGroupPreferences, groupImage, listGroups, moderateDiscussion, reportGroup, reviewMember,
+import { changeMembership, createGroup, getGroupPreferences, groupImage, inviteConnections, listGroups, moderateDiscussion, reportGroup, reviewMember,
   saveGroupPreferences, startDiscussion, updateGroupSettings, viewGroup } from './groups.js';
 import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
 
@@ -84,6 +84,14 @@ export class GroupsController {
   async report(@Req() request: Request,@Param('id') id:string,@Body() body:unknown) {
     const { reason } = read(z.object({ reason:field(500) }),body);
     return reportGroup((await requireUser(request)).id,read(positiveId,id),reason);
+  }
+
+  @Post(':id/invitations')
+  async invitations(@Req() request: Request,@Param('id') id:string,@Body() body:unknown) {
+    const user = await requireUser(request);
+    const { members } = read(z.object({ members:z.array(field(128)).min(1).max(50)
+      .transform((values) => [...new Set(values)]) }),body);
+    return inviteConnections(user,read(positiveId,id),members);
   }
 
   @Post(':id/members/:member')

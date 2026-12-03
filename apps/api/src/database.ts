@@ -375,6 +375,8 @@ export async function migrate() {
         ends_at timestamptz NOT NULL,
         venue text,
         meeting_url text,
+        cover_image bytea,
+        cover_image_type text,
         cancelled_at timestamptz,
         live_started_at timestamptz,
         live_ended_at timestamptz,
@@ -382,6 +384,8 @@ export async function migrate() {
         CHECK ((format='online' AND meeting_url IS NOT NULL AND venue IS NULL)
           OR (format='in-person' AND venue IS NOT NULL AND meeting_url IS NULL))
       );
+      ALTER TABLE professional_events ADD COLUMN IF NOT EXISTS cover_image bytea;
+      ALTER TABLE professional_events ADD COLUMN IF NOT EXISTS cover_image_type text;
       CREATE INDEX IF NOT EXISTS professional_events_starts ON professional_events(starts_at);
       CREATE TABLE IF NOT EXISTS event_attendees (
         event_id integer NOT NULL REFERENCES professional_events(id) ON DELETE CASCADE,
@@ -1146,7 +1150,7 @@ export async function migrate() {
       CREATE TABLE IF NOT EXISTS platform_reports (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         reporter_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
-        kind text NOT NULL CHECK (kind IN ('member','job','campaign')),
+        kind text NOT NULL CHECK (kind IN ('member','job','campaign','event')),
         target_id text NOT NULL,
         reason text NOT NULL,
         detail text NOT NULL DEFAULT '',
@@ -1155,6 +1159,9 @@ export async function migrate() {
         reviewed_by text REFERENCES "user"(id) ON DELETE SET NULL,
         UNIQUE(reporter_id,kind,target_id)
       );
+      ALTER TABLE platform_reports DROP CONSTRAINT IF EXISTS platform_reports_kind_check;
+      ALTER TABLE platform_reports ADD CONSTRAINT platform_reports_kind_check
+        CHECK (kind IN ('member','job','campaign','event'));
       CREATE INDEX IF NOT EXISTS platform_reports_open ON platform_reports(id DESC) WHERE reviewed_at IS NULL;
       CREATE TABLE IF NOT EXISTS platform_audit (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

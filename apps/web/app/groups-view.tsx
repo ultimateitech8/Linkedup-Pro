@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { CalendarDays, Camera, ChartNoAxesColumn, Ellipsis, Globe2, ImagePlus, Link2, LockKeyhole, LogOut, MapPin, Plus, Search, Settings2, ShieldCheck, UsersRound } from 'lucide-react';
+import { ArrowLeft, BriefcaseBusiness, CalendarDays, Camera, ChartNoAxesColumn, Clock3, Ellipsis, Flag, Globe2, ImagePlus, Info, Link2, LockKeyhole, LogOut, MapPin, MessageCircle, Plus, Search, Settings2, Share2, ShieldCheck, UserPlus, UsersRound, X } from 'lucide-react';
 import { Avatar, Dialog, Empty, FeedPost } from './components';
 import { FeedComposer } from './feed-composer';
 import { GroupSettings } from './group-settings';
@@ -15,23 +15,25 @@ type Group = {
   id: number; name: string; description: string; industry: string; location: string; visibility: 'public' | 'private';
   hasProfileImage: boolean; hasBackgroundImage: boolean;
   membership: Membership; role: Role | null; memberCount: number; notifyPosts: boolean;
+  createdAt: string; activityCount: number;
 };
 type Member = Pick<Person, 'id' | 'name' | 'image' | 'headline'>;
+type Invitee = Member & { location:string; company:string };
 type GroupDetail = {
   group: Group; posts: Post[]; members: (Member & { role: Role })[];
-  requests: (Member & { requestedAt: string })[]; invitees: Member[];
+  requests: (Member & { requestedAt: string })[]; invitees: Invitee[];
   hidden: { id: number; topic: string; body: string; author: string }[];
 };
 type GroupSidebarEvent = {
   id: number; title: string; category: string; startsAt: string; ended: boolean; cancelled: boolean;
   registration: 'none' | 'invited' | 'registered' | 'declined'; isHost: boolean;
 };
-type MemberAction = 'invite' | 'approve' | 'decline' | 'promote' | 'demote' | 'transfer' | 'remove';
+type MemberAction = 'approve' | 'decline' | 'promote' | 'demote' | 'transfer' | 'remove';
 
 const membershipLabels = { active: 'Joined', pending: 'Request pending', invited: 'Invited', none: '' };
 const roles = { owner: 'Owner', admin: 'Admin', member: 'Member' };
 const results = {
-  invite: 'Invitation sent', approve: 'Request approved', decline: 'Request declined', promote: 'Admin added',
+  approve: 'Request approved', decline: 'Request declined', promote: 'Admin added',
   demote: 'Admin removed', transfer: 'Ownership transferred', remove: 'Member removed'
 };
 const directoryTabs = ['Discover', 'My groups', 'Invitations'];
@@ -74,8 +76,8 @@ function GroupCard({ group, open }: { group: Group; open: (group: number) => voi
   </article>;
 }
 
-function GroupDetailSidebar({ dashboard, groups, currentGroupId, openGroup, openEvent, openProfile }: {
-  dashboard: Dashboard; groups: Group[]; currentGroupId: number; openGroup: (id: number) => void;
+function GroupDetailSidebar({ dashboard, groups, currentGroup, openGroup, openEvent, openProfile }: {
+  dashboard: Dashboard; groups: Group[]; currentGroup: Group; openGroup: (id: number) => void;
   openEvent: (id: number) => void; openProfile: () => void;
 }) {
   const [events,setEvents] = useState<GroupSidebarEvent[] | null>(null);
@@ -98,7 +100,7 @@ function GroupDetailSidebar({ dashboard, groups, currentGroupId, openGroup, open
   },[loadEvents]);
 
   const joined = groups.filter((item) => item.membership === 'active')
-    .sort((left,right) => Number(left.id === currentGroupId) - Number(right.id === currentGroupId)).slice(0,3);
+    .sort((left,right) => Number(left.id === currentGroup.id) - Number(right.id === currentGroup.id)).slice(0,3);
   return <aside className="group-detail-aside" aria-label="Profile, recent groups and events">
     <section className="card group-aside-profile">
       <div className="group-aside-profile-cover" />
@@ -113,10 +115,22 @@ function GroupDetailSidebar({ dashboard, groups, currentGroupId, openGroup, open
         <button type="button" className="button secondary full compact" onClick={openProfile}>View profile</button>
       </div>
     </section>
+    <section className="card group-aside-card group-aside-about">
+      <div className="group-aside-heading"><span><Info size={18} /></span><h2>About this group</h2></div>
+      <p>{currentGroup.description}</p>
+      <div className="group-aside-about-details">
+        <div><BriefcaseBusiness size={16} /><span><small>Industry</small><strong>{currentGroup.industry}</strong></span></div>
+        <div><MapPin size={16} /><span><small>Location</small><strong>{currentGroup.location || 'Not specified'}</strong></span></div>
+        <div><Clock3 size={16} /><span><small>Created</small><strong>{new Intl.DateTimeFormat(undefined,{ month:'short',day:'numeric',year:'numeric' }).format(new Date(currentGroup.createdAt))}</strong></span></div>
+        <div><MessageCircle size={16} /><span><small>Activity</small><strong>{currentGroup.activityCount} {currentGroup.activityCount === 1 ? 'discussion' : 'discussions'}</strong></span></div>
+      </div>
+      <div className="group-aside-about-meta"><span><Visibility group={currentGroup} /></span>
+        <span><UsersRound size={14} />{currentGroup.memberCount} {currentGroup.memberCount === 1 ? 'member' : 'members'}</span></div>
+    </section>
     <section className="card group-aside-card">
       <div className="group-aside-heading"><span><UsersRound size={18} /></span><h2>Recent groups</h2></div>
       {joined.length ? <div className="group-aside-list">{joined.map((item) => <button type="button" key={item.id}
-        className={item.id === currentGroupId ? 'current' : ''} onClick={() => openGroup(item.id)}>
+        className={item.id === currentGroup.id ? 'current' : ''} onClick={() => openGroup(item.id)}>
         <GroupMark group={item} /><span><strong>{item.name}</strong><small>{item.industry} · {item.memberCount} {item.memberCount === 1 ? 'member' : 'members'}</small></span>
       </button>)}</div> : <p className="group-aside-empty">Your joined groups will appear here.</p>}
       <button type="button" className="text-link group-aside-more" onClick={() => openGroup(0)}>View all groups</button>
@@ -151,7 +165,14 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
   const settingsPage = params.get('settings') === 'personal';
   const [tab, setTab] = useState('Discussions');
   const [query, setQuery] = useState('');
-  const [invitee, setInvitee] = useState('');
+  const [memberQuery, setMemberQuery] = useState('');
+  const [groupActionDialog,setGroupActionDialog] = useState<'invite'|'report'|'share'|null>(null);
+  const [inviteQuery,setInviteQuery] = useState('');
+  const [inviteLocation,setInviteLocation] = useState('');
+  const [inviteCompany,setInviteCompany] = useState('');
+  const [selectedInvitees,setSelectedInvitees] = useState<string[]>([]);
+  const [shareQuery,setShareQuery] = useState('');
+  const [reportReason,setReportReason] = useState('Spam or misleading content');
   const [dialog, setDialog] = useState<'create' | 'discussion' | null>(null);
   const [dialogError, setDialogError] = useState('');
   const [error, setError] = useState('');
@@ -180,7 +201,13 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
   }, []);
   useEffect(() => {
     setTab('Discussions');
-    setInvitee('');
+    setMemberQuery('');
+    setGroupActionDialog(null);
+    setInviteQuery('');
+    setInviteLocation('');
+    setInviteCompany('');
+    setSelectedInvitees([]);
+    setShareQuery('');
     setDialog(null);
     setPostComposer(false);
   }, [selected]);
@@ -253,6 +280,20 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
   const isOwner = group?.role === 'owner' && isMember;
   const manages = isMember && (isOwner || group?.role === 'admin');
   const members = group && detail ? detail.members : [];
+  const memberLookup = memberQuery.trim().toLowerCase();
+  const visibleMembers = members.filter((person) => !memberLookup ||
+    `${person.name} ${person.headline} ${roles[person.role]}`.toLowerCase().includes(memberLookup));
+  const inviteLookup = inviteQuery.trim().toLowerCase();
+  const invitees = detail?.invitees ?? [];
+  const inviteLocations = [...new Set(invitees.map((person) => person.location).filter(Boolean))].sort((a,b) => a.localeCompare(b));
+  const inviteCompanies = [...new Set(invitees.map((person) => person.company).filter(Boolean))].sort((a,b) => a.localeCompare(b));
+  const visibleInvitees = invitees.filter((person) => (!inviteLookup ||
+      `${person.name} ${person.headline} ${person.location} ${person.company}`.toLowerCase().includes(inviteLookup)) &&
+    (!inviteLocation || person.location === inviteLocation) && (!inviteCompany || person.company === inviteCompany));
+  const selectedConnections = invitees.filter((person) => selectedInvitees.includes(person.id));
+  const shareLookup = shareQuery.trim().toLowerCase();
+  const shareConnections = dashboard.people.filter((person) => person.connection === 'connected' &&
+    (!shareLookup || `${person.name} ${person.headline} ${person.location}`.toLowerCase().includes(shareLookup)));
   const lookup = query.trim().toLowerCase();
   const listed = groups?.filter((item) => {
     if (directory === 'My groups' && !['active', 'pending'].includes(item.membership)) return false;
@@ -279,6 +320,46 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
     window.setTimeout(() => { setCopied(false); setGroupMenuOpen(false); },700);
   }
 
+  function openGroupAction(kind:'invite'|'report'|'share') {
+    setGroupMenuOpen(false);
+    setDialogError('');
+    if (kind === 'invite') { setInviteQuery(''); setInviteLocation(''); setInviteCompany(''); setSelectedInvitees([]); }
+    if (kind === 'share') { setShareQuery(''); setCopied(false); }
+    setGroupActionDialog(kind);
+  }
+
+  async function shareGroupInMessage(person:Person) {
+    if (!group || busy) return;
+    setBusy(true);
+    try {
+      const link = `${window.location.origin}/groups/${group.id}`;
+      const ok = await action(`messages/${encodeURIComponent(person.id)}`,
+        { body:`Take a look at ${group.name} on LinkedUp: ${link}` },`Group shared with ${person.name}`);
+      if (ok) setGroupActionDialog(null);
+    } finally { setBusy(false); }
+  }
+
+  async function sendInvitations(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!group || !selectedInvitees.length || busy) return;
+    setBusy(true);
+    try {
+      const ok = await refreshAfter(`groups/${group.id}/invitations`,{ members:selectedInvitees },
+        selectedInvitees.length === 1 ? 'Group invitation sent' : `${selectedInvitees.length} group invitations sent`);
+      if (ok) setGroupActionDialog(null);
+    } finally { setBusy(false); }
+  }
+
+  async function submitGroupReport(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!group || busy) return;
+    setBusy(true);
+    try {
+      const ok = await refreshAfter(`groups/${group.id}/report`,{ reason:reportReason },'Group reported');
+      if (ok) setGroupActionDialog(null);
+    } finally { setBusy(false); }
+  }
+
   let content;
   if (error) {
     content = <section className="card content-card">
@@ -298,7 +379,7 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
     const tabs = isMember ? manages ? ['Discussions', 'Members', 'Manage'] : ['Discussions', 'Members'] : ['Discussions'];
     const activeTab = tabs.includes(tab) ? tab : 'Discussions';
     content = <>
-      <button className="text-link group-back" onClick={() => open(null)}>Back to groups</button>
+      <button className="text-link group-back" onClick={() => open(null)}><ArrowLeft size={17} />Back to groups</button>
       <section className="card group-detail-heading">
         <GroupCover group={group} />
         <div className="group-detail-body">
@@ -306,27 +387,32 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
             <div><h1>{group.name}</h1><p>{group.description}</p></div>
             <div className="group-membership-actions">
               {isOwner && <span className="status violet"><ShieldCheck size={15} /> Group owner</span>}
-              {isMember ? <div className="group-overflow-menu" ref={groupMenu}>
+              {!isMember && <button className={`button ${membershipAction === 'join' ? 'primary' : 'secondary'}`} disabled={busy}
+                onClick={() => void membership(membershipAction, membershipAction === 'join' ? joinMessage :
+                  group.membership === 'pending' ? 'Request cancelled' : 'Left group')}>
+                {membershipAction === 'join' ? joinLabel : leaveLabel}
+              </button>}
+              {group.membership === 'invited' && <button className="button secondary" disabled={busy}
+                onClick={() => void membership('leave', 'Invitation declined')}>Decline invitation</button>}
+              <button type="button" className="icon-btn group-overflow-trigger group-share-trigger" aria-label="Share group"
+                title="Share group" onClick={() => openGroupAction('share')}><Share2 size={19} /></button>
+              <div className="group-overflow-menu" ref={groupMenu}>
                 <button type="button" className="icon-btn group-overflow-trigger" aria-label="Group actions" aria-expanded={groupMenuOpen}
                   onClick={() => setGroupMenuOpen(!groupMenuOpen)}><Ellipsis size={22} /></button>
                 {groupMenuOpen && <div className="menu-panel" role="menu">
                   <button type="button" role="menuitem" onClick={() => void copyGroupLink(group.id)}><Link2 size={18} />{copied ? 'Link copied' : 'Copy group link'}</button>
-                  <button type="button" role="menuitem" onClick={() => { setGroupMenuOpen(false); router.push(`/groups/${group.id}?settings=personal`); }}>
-                    <Settings2 size={18} />Group settings</button>
-                  <button type="button" role="menuitem" className="group-leave-action" disabled={isOwner || busy}
+                  {isMember && <button type="button" role="menuitem" onClick={() => openGroupAction('invite')}>
+                    <UserPlus size={18} />Invite connections</button>}
+                  {isMember && <button type="button" role="menuitem" onClick={() => { setGroupMenuOpen(false); router.push(`/groups/${group.id}?settings=personal`); }}>
+                    <Settings2 size={18} />Group settings</button>}
+                  <button type="button" role="menuitem" onClick={() => openGroupAction('report')}><Flag size={18} />Report group</button>
+                  {isMember && <button type="button" role="menuitem" className="group-leave-action" disabled={isOwner || busy}
                     title={isOwner ? 'Transfer ownership before leaving this group.' : undefined} onClick={() => {
                       if (!window.confirm(`Leave ${group.name}?`)) return;
                       setGroupMenuOpen(false); void membership('leave','Left group');
-                    }}><LogOut size={18} />Leave group</button>
+                    }}><LogOut size={18} />Leave group</button>}
                 </div>}
-              </div> :
-                <button className={`button ${membershipAction === 'join' ? 'primary' : 'secondary'}`} disabled={busy}
-                  onClick={() => void membership(membershipAction, membershipAction === 'join' ? joinMessage :
-                    group.membership === 'pending' ? 'Request cancelled' : 'Left group')}>
-                  {membershipAction === 'join' ? joinLabel : leaveLabel}
-                </button>}
-              {group.membership === 'invited' && <button className="button secondary" disabled={busy}
-                onClick={() => void membership('leave', 'Invitation declined')}>Decline invitation</button>}
+              </div>
             </div>
           </div>
           <div className="group-card-meta"><span className="status violet">{group.industry}</span>
@@ -359,9 +445,17 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
             <Empty title="No discussions yet">{isMember ? 'Start the first conversation in this group.' : 'Discussions will appear here.'}</Empty>}
         </>}
         {activeTab === 'Members' && <section className="card content-card group-member-directory">
-          <h2>Member directory</h2>
-          {members.map((person) => <div className="group-person-row" key={person.id}>
-            <MemberSummary person={person} /><span className={`status ${person.role === 'member' ? '' : 'violet'}`}>{roles[person.role]}</span>
+          <div className="group-member-directory-heading"><h2>Member directory</h2>
+            <label className="group-member-search"><Search size={17} /><span className="sr-only">Search group members</span>
+              <input value={memberQuery} onChange={(event) => setMemberQuery(event.target.value)} placeholder="Search members" /></label>
+          </div>
+          {visibleMembers.map((person) => <div className="group-person-row" key={person.id}>
+            <MemberSummary person={person} />
+            <div className="group-member-actions"><span className={`status ${person.role === 'member' ? '' : 'violet'}`}>{roles[person.role]}</span>
+              {person.id !== dashboard.me.id && <button type="button" className="button secondary compact group-message-member"
+                title={`Message ${person.name}`} onClick={() => router.push(`/messages?person=${encodeURIComponent(person.id)}`)}>
+                <MessageCircle size={16} />Message</button>}
+            </div>
             {manages && person.id !== dashboard.me.id && person.role !== 'owner' && <div className="group-row-actions">
               {isOwner && <button className="button secondary compact" disabled={busy}
                 onClick={() => manageMember(person, person.role === 'admin' ? 'demote' : 'promote')}>{person.role === 'admin' ? 'Make member' : 'Make admin'}</button>}
@@ -369,6 +463,7 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
               {(person.role === 'member' || isOwner) && <button className="text-link" disabled={busy} onClick={() => manageMember(person, 'remove')}>Remove</button>}
             </div>}
           </div>)}
+          {!visibleMembers.length && <p className="group-member-no-results">No members match “{memberQuery.trim()}”.</p>}
         </section>}
         {activeTab === 'Manage' && <div className="column-stack">
           <section className="card content-card group-member-directory"><div className="section-heading"><h2>Membership requests</h2>
@@ -378,16 +473,6 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
               <div className="group-row-actions"><button className="button secondary compact" disabled={busy} onClick={() => manageMember(person, 'decline')}>Decline</button>
                 <button className="button primary compact" disabled={busy} onClick={() => manageMember(person, 'approve')}>Approve</button></div>
             </div>) : <p className="muted group-inline-empty">No pending requests.</p>}
-          </section>
-          <section className="card content-card"><h2>Invite a connection</h2>
-            {detail.invitees.length ? <form className="group-invite" onSubmit={async (event) => {
-              event.preventDefault();
-              if (await run(`groups/${group.id}/members/${invitee}`, { action: 'invite' }, results.invite)) setInvitee('');
-            }}><select aria-label="Choose a connection" required value={invitee} onChange={(event) => setInvitee(event.target.value)}>
-              <option value="">Choose a connection</option>
-              {detail.invitees.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}
-            </select><button className="button primary" disabled={busy || !invitee}>Send invitation</button></form> :
-              <p className="muted">No connections are available to invite.</p>}
           </section>
           <section className="card content-card"><h2>Hidden discussions</h2>
             {detail.hidden.length ? detail.hidden.map((post) => <div className="group-hidden-row" key={post.id}><div>
@@ -423,7 +508,7 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
 
   const pageContent = selected && group && detail ? <div className="group-detail-layout">
     <main className="group-detail-main">{content}</main>
-    <GroupDetailSidebar dashboard={dashboard} groups={groups ?? []} currentGroupId={group.id} openGroup={(groupId) => open(groupId || null)}
+    <GroupDetailSidebar dashboard={dashboard} groups={groups ?? []} currentGroup={group} openGroup={(groupId) => open(groupId || null)}
       openEvent={(eventId) => router.push(eventId ? `/events/${eventId}` : '/events')} openProfile={() => router.push('/profile')} />
   </div> : content;
 
@@ -468,6 +553,64 @@ export function GroupsView({ id, dashboard, action, showPerson, showReport }: {
       </>}
       <div className="dialog-footer"><button className="button secondary" type="button" onClick={() => show(null)}>Cancel</button>
         <button className="button primary" disabled={busy}>{dialog === 'create' ? 'Create group' : 'Publish discussion'}</button></div>
+    </form>
+  </Dialog>}{groupActionDialog === 'share' && group && <Dialog title="Share group" close={() => setGroupActionDialog(null)}
+    error={dialogError} className="group-share-dialog">
+    <div className="group-share-panel">
+      <div className="group-share-summary"><GroupMark group={group} /><span><strong>{group.name}</strong><small>{group.industry} · {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}</small></span></div>
+      <h3>Send in a message</h3>
+      <label className="group-invite-search"><Search size={18} /><span className="sr-only">Search connections to share with</span>
+        <input autoFocus value={shareQuery} onChange={(event) => setShareQuery(event.target.value)} placeholder="Search your connections" /></label>
+      <div className="group-share-people">{shareConnections.map((person) => <div key={person.id}>
+        <Avatar person={person} size={40} /><span><strong>{person.name}</strong><small>{person.headline || person.location || 'LinkedUp member'}</small></span>
+        <button type="button" className="button secondary compact" disabled={busy} onClick={() => void shareGroupInMessage(person)}>
+          <MessageCircle size={16} />Send</button>
+      </div>)}
+        {!shareConnections.length && <p className="group-invite-empty">{shareLookup ? 'No connections match your search.' : 'No connections are available.'}</p>}
+      </div>
+      <div className="group-share-copy"><span><Link2 size={18} /><span><strong>Copy link</strong><small>Share this group anywhere</small></span></span>
+        <button type="button" className="button secondary compact" onClick={() => void copyGroupLink(group.id)}>{copied ? 'Copied' : 'Copy'}</button></div>
+    </div>
+  </Dialog>}{groupActionDialog === 'invite' && group && <Dialog title="Invite connections" close={() => setGroupActionDialog(null)}
+    error={dialogError} className="group-invite-dialog">
+    <form className="group-invite-connections" onSubmit={sendInvitations}>
+      <p className="muted">Choose connections to invite to <strong>{group.name}</strong>.</p>
+      <label className="group-invite-search"><Search size={18} /><span className="sr-only">Search connections</span>
+        <input autoFocus value={inviteQuery} onChange={(event) => setInviteQuery(event.target.value)} placeholder="Search your connections" /></label>
+      <div className="group-invite-filters">
+        <label>Location<select value={inviteLocation} onChange={(event) => setInviteLocation(event.target.value)}>
+          <option value="">All locations</option>{inviteLocations.map((location) => <option key={location}>{location}</option>)}
+        </select></label>
+        <label>Company<select value={inviteCompany} onChange={(event) => setInviteCompany(event.target.value)}>
+          <option value="">All companies</option>{inviteCompanies.map((company) => <option key={company}>{company}</option>)}
+        </select></label>
+      </div>
+      <div className="group-invite-selection-heading"><strong>{selectedInvitees.length} selected</strong>
+        {selectedInvitees.length > 0 && <button type="button" className="text-link" onClick={() => setSelectedInvitees([])}>Clear</button>}</div>
+      {selectedConnections.length > 0 && <div className="group-invite-chips" aria-label="Selected connections">{selectedConnections.map((person) =>
+        <span key={person.id}><Avatar person={person} size={23} /><span>{person.name}</span><button type="button" aria-label={`Remove ${person.name}`}
+          onClick={() => setSelectedInvitees((current) => current.filter((id) => id !== person.id))}><X size={14} /></button></span>)}</div>}
+      <fieldset className="group-invite-picker"><legend className="sr-only">Select connections</legend>
+        {visibleInvitees.map((person) => <label key={person.id}><input type="checkbox" checked={selectedInvitees.includes(person.id)}
+          onChange={() => setSelectedInvitees((current) => current.includes(person.id)
+            ? current.filter((id) => id !== person.id) : [...current,person.id])} />
+          <Avatar person={person} size={40} /><span><strong>{person.name}</strong><small>{person.headline || 'LinkedUp member'}</small>
+            {(person.company || person.location) && <small className="group-invite-context">{[person.company,person.location].filter(Boolean).join(' · ')}</small>}</span></label>)}
+        {!visibleInvitees.length && <p className="group-invite-empty">{invitees.length
+          ? 'No connections match these filters.' : 'All eligible connections are already members, pending, or invited.'}</p>}
+      </fieldset>
+      <div className="dialog-footer"><button type="button" className="button secondary" onClick={() => setGroupActionDialog(null)}>Cancel</button>
+        <button className="button primary" disabled={busy || selectedInvitees.length === 0}><UserPlus size={17} />
+          {busy ? 'Sending…' : `Send ${selectedInvitees.length || ''} invitation${selectedInvitees.length === 1 ? '' : 's'}`}</button></div>
+    </form>
+  </Dialog>}{groupActionDialog === 'report' && group && <Dialog title="Report group" close={() => setGroupActionDialog(null)} error={dialogError}>
+    <form className="field-form group-report-dialog" onSubmit={submitGroupReport}>
+      <p className="muted">Tell us why you are reporting <strong>{group.name}</strong>. The group will not be notified.</p>
+      <label>Reason<select autoFocus value={reportReason} onChange={(event) => setReportReason(event.target.value)}>
+        <option>Spam or misleading content</option><option>Harassment or hate</option><option>Fraud or impersonation</option>
+        <option>Unsafe or prohibited content</option><option>Other</option></select></label>
+      <div className="dialog-footer"><button type="button" className="button secondary" onClick={() => setGroupActionDialog(null)}>Cancel</button>
+        <button className="button primary" disabled={busy}><Flag size={17} />{busy ? 'Submitting…' : 'Submit report'}</button></div>
     </form>
   </Dialog>}</>;
 }

@@ -1,18 +1,24 @@
-import { Body, Controller, Get, Header, Param, Patch, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Patch, Post, Req, Res, StreamableFile, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { positiveId, read, requireUser } from './access.js';
+import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { appOrigin } from './database.js';
 import {
-  changeAttendance, createEvent, editEvent, hostEvent, inviteToEvent,
+  changeAttendance, createEvent, editEvent, eventCover, hostEvent, inviteToEvent,
   listEvents, moderateEventDiscussion, startEventDiscussion, viewEvent
 } from './events.js';
+import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
 
 const field = (max: number) => z.string().trim().min(1).max(max);
 const eventFields = z.object({
   title: field(100), description: field(3000), category: z.enum(['Meetup', 'Webinar', 'Conference']),
   format: z.enum(['online', 'in-person']), startsAt: z.iso.datetime({ offset: true }), endsAt: z.iso.datetime({ offset: true }),
   venue: field(220).optional(), meetingUrl: z.url({ protocol: /^https$/ }).max(2048).optional()
+});
+type EventFiles = { coverImage?: CoverUpload[] };
+const eventMedia = FileFieldsInterceptor([{ name: 'coverImage', maxCount: 1 }], {
+  limits: { fileSize: coverMaxBytes + 1, fieldSize: 16_000, fields: 8, files: 1, parts: 10 }
 });
 
 function calendarText(value: string) {
@@ -46,8 +52,19 @@ export class EventsController {
   }
 
   @Post()
-  async create(@Req() request: Request, @Body() body: unknown) {
-    return createEvent((await requireUser(request)).id, read(eventFields, body));
+  @UseGuards(MemberUploadGuard)
+  @UseInterceptors(eventMedia)
+  async create(@Req() request: Request, @Body() body: unknown, @UploadedFiles() files?: EventFiles) {
+    return createEvent((await requireUser(request)).id, { ...read(eventFields, body), coverImage: validateCover(files?.coverImage?.[0]) });
+  }
+
+  @Get(':id/cover')
+  async cover(@Req() request: Request, @Param('id') id: string, @Res({ passthrough: true }) response: Response) {
+    await requireUser(request);
+    const image = await eventCover(read(positiveId,id));
+    response.setHeader('X-Content-Type-Options','nosniff');
+    response.setHeader('Cache-Control','private, max-age=3600');
+    return new StreamableFile(image.content,{ type:image.mime });
   }
 
   @Get(':id')
@@ -56,8 +73,11 @@ export class EventsController {
   }
 
   @Patch(':id')
-  async edit(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
-    await editEvent((await requireUser(request)).id, read(positiveId, id), read(eventFields, body));
+  @UseGuards(MemberUploadGuard)
+  @UseInterceptors(eventMedia)
+  async edit(@Req() request: Request, @Param('id') id: string, @Body() body: unknown, @UploadedFiles() files?: EventFiles) {
+    await editEvent((await requireUser(request)).id, read(positiveId, id),
+      { ...read(eventFields, body), coverImage:validateCover(files?.coverImage?.[0]) });
     return { ok: true };
   }
 

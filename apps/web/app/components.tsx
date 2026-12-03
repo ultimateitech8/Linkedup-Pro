@@ -395,16 +395,18 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
       <div className="post-author-group">
         <ProfilePreview person={post.author} action={action} initiallyFollowing={post.followingAuthor}
           disabled={Boolean(post.company)} className="post-profile-preview">
-          <button className="post-person" onClick={() => {
+          <button className="post-person" onClick={(event) => {
+            const target = event.target;
+            if (event.detail !== 0 && (!(target instanceof Element) || !target.closest('.profile-preview-hotspot'))) return;
             if (post.company) router.push(`/companies/${post.company.id}`);
             else showPerson(post.author.id);
           }}>
-            <span className="post-collaboration-avatars">
+            <span className="post-collaboration-avatars profile-preview-hotspot">
               {post.company ? <BrandAvatar brand={post.company} size={46} /> : <Avatar person={post.author} size={46} />}
               {collaborators.slice(0,3).map((collaborator) => <CollaborationAvatar key={collaborator.id} collaborator={collaborator} />)}
               {collaborators.length > 3 && <span className="post-collaboration-more">+{collaborators.length - 3}</span>}
             </span>
-            <span className="post-person-copy"><strong>{post.company?.name ?? post.author.name}</strong>
+            <span className="post-person-copy"><strong className="profile-preview-hotspot">{post.company?.name ?? post.author.name}</strong>
               {collaborators.length > 0 && <span className="collaborative-post-badge"><UsersRound size={13} /> Collaborative Post</span>}
               {collaborators.length > 0 && <small className="post-collaborator-names">with {collaborators.map((item) => item.name).join(', ')}</small>}
               <small>{post.company ? 'Company update' : post.author.headline || 'Linkedup Pro member'}</small></span>

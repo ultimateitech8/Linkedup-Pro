@@ -3,10 +3,12 @@ import type { PoolClient } from 'pg';
 import { db } from './database.js';
 import { listEventPosts } from './posts.js';
 import { notifyMember } from './realtime.js';
+import type { Cover } from './publication-cover.js';
 
 export type EventInput = {
   title: string; description: string; category: 'Meetup' | 'Webinar' | 'Conference';
   format: 'online' | 'in-person'; startsAt: string; endsAt: string; venue?: string; meetingUrl?: string;
+  coverImage?: Cover;
 };
 type LockedEvent = {
   hostId: string; title: string; format: EventInput['format']; startsAt: Date; endsAt: Date;
@@ -16,7 +18,7 @@ type LockedEvent = {
 type EventSummary = {
   id: number; title: string; description: string; category: EventInput['category']; format: EventInput['format'];
   startsAt: Date; endsAt: Date; venue: string | null; isHost: boolean; cancelled: boolean; ended: boolean; live: boolean;
-  registration: LockedEvent['status']; checkedInAt: Date | null; registeredCount: number;
+  registration: LockedEvent['status']; checkedInAt: Date | null; registeredCount: number; hasCover: boolean;
   host: { id: string; name: string; image: string | null; headline: string };
 };
 type EventDetails = EventSummary & {
@@ -30,6 +32,7 @@ const canCheckIn = `(e.cancelled_at IS NULL AND e.ends_at>now()
 
 const eventSummary = `
   SELECT e.id,e.title,e.description,e.category,e.format,e.starts_at AS "startsAt",e.ends_at AS "endsAt",e.venue,
+    e.cover_image IS NOT NULL AS "hasCover",
     e.host_id=$1 AS "isHost",e.cancelled_at IS NOT NULL AS cancelled,(e.ends_at<=now() OR e.live_ended_at IS NOT NULL) AS ended,
     (e.cancelled_at IS NULL AND e.live_started_at IS NOT NULL AND e.live_ended_at IS NULL AND e.ends_at>now()) AS live,
     COALESCE(a.status,'none') AS registration,a.checked_in_at AS "checkedInAt",
@@ -92,9 +95,19 @@ export async function listEvents(member: string) {
 export async function createEvent(member: string, input: EventInput) {
   validateSchedule(input);
   return (await db.query<{ id: number }>(
-    `INSERT INTO professional_events(host_id,title,description,category,format,starts_at,ends_at,venue,meeting_url)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [member, ...values(input)]
+    `INSERT INTO professional_events(host_id,title,description,category,format,starts_at,ends_at,venue,meeting_url,cover_image,cover_image_type)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+    [member, ...values(input), input.coverImage?.content ?? null, input.coverImage?.mime ?? null]
   )).rows[0];
+}
+
+export async function eventCover(id: number) {
+  const cover = (await db.query<{ content: Buffer; mime: string }>(
+    `SELECT cover_image AS content,cover_image_type AS mime FROM professional_events
+     WHERE id=$1 AND cover_image IS NOT NULL`,[id]
+  )).rows[0];
+  if (!cover) throw new NotFoundException('This event cover is unavailable.');
+  return cover;
 }
 
 export async function viewEvent(member: string, id: number) {
@@ -158,8 +171,9 @@ export async function editEvent(member: string, id: number, input: EventInput) {
       throw new ConflictException('Event details can be edited before the event starts.');
     }
     await client.query(
-      `UPDATE professional_events SET title=$2,description=$3,category=$4,format=$5,starts_at=$6,ends_at=$7,venue=$8,meeting_url=$9
-       WHERE id=$1`, [id, ...values(input)]
+      `UPDATE professional_events SET title=$2,description=$3,category=$4,format=$5,starts_at=$6,ends_at=$7,venue=$8,meeting_url=$9,
+        cover_image=COALESCE($10,cover_image),cover_image_type=COALESCE($11,cover_image_type)
+       WHERE id=$1`, [id, ...values(input),input.coverImage?.content ?? null,input.coverImage?.mime ?? null]
     );
     const startChanged = event.startsAt.getTime() !== new Date(input.startsAt).getTime();
     if (startChanged) await client.query('UPDATE event_attendees SET reminded_at=NULL WHERE event_id=$1', [id]);

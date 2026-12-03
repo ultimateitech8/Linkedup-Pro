@@ -2,9 +2,10 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { CalendarDays, Check, Clock3, Download, Link2, MapPin, Plus, Search, UsersRound, Video } from 'lucide-react';
+import { ArrowLeft, CalendarDays, Check, Clock3, Download, ImagePlus, Link2, Mail, MapPin, MessageCircle, Monitor, Plus, Search, Send, Share2, Sparkles, UsersRound, Video } from 'lucide-react';
 import { Avatar, Dialog, Empty, FeedPost } from './components';
 import { api, type Action, type Dashboard, type Person, type Post } from './data';
+import { ReportAction } from './platform-report';
 import { FilterTabs } from './views';
 
 type EventFormat = 'online' | 'in-person';
@@ -13,7 +14,7 @@ type EventInfo = {
   startsAt: string; endsAt: string; venue: string | null;
   host: Pick<Person, 'id' | 'name' | 'image' | 'headline'>;
   isHost: boolean; ended: boolean; cancelled: boolean; live: boolean;
-  registration: 'none' | 'invited' | 'registered' | 'declined'; checkedInAt: string | null; registeredCount: number;
+  registration: 'none' | 'invited' | 'registered' | 'declined'; checkedInAt: string | null; registeredCount: number; hasCover: boolean;
 };
 type EventDetail = {
   event: EventInfo & { canEdit: boolean; canStartLive: boolean; canEndLive: boolean };
@@ -59,8 +60,11 @@ function EventFormatLabel({ event }: { event: EventInfo }) {
   return event.format === 'online' ? <span><Video size={16} /> Online</span> : <span><MapPin size={16} /> {event.venue}</span>;
 }
 
-function EventCard({ event, open }: { event: EventInfo; open: (id: number) => void }) {
+function EventCard({ event, open, share }: { event: EventInfo; open: (id: number) => void; share: (event: EventInfo) => void }) {
   return <article className="card event-card">
+    {event.hasCover && <button type="button" className="event-card-cover" onClick={() => open(event.id)} aria-label={`View ${event.title}`}>
+      <img src={`/api/events/${event.id}/cover`} alt="" loading="lazy" />
+    </button>}
     <div className="event-card-heading"><EventDate event={event} />
       <div><span className="status violet">{event.category}</span>
         <h2><button className="group-title-link" onClick={() => open(event.id)}>{event.title}</button></h2></div>
@@ -69,9 +73,67 @@ function EventCard({ event, open }: { event: EventInfo; open: (id: number) => vo
     <p className="event-card-description">{event.description}</p>
     <div className="event-card-meta"><span><Clock3 size={16} />{eventDate(event.startsAt)}</span><EventFormatLabel event={event} /></div>
     <div className="event-card-footer"><span className="event-host"><Avatar person={event.host} size={28} />{event.host.name}</span>
-      <button className="button secondary compact" onClick={() => open(event.id)}>View event<span className="sr-only"> {event.title}</span></button>
+      <div className="event-card-footer-actions"><button type="button" className="icon-btn event-share-trigger" aria-label={`Share ${event.title}`}
+        title="Share event" onClick={() => share(event)}><Share2 size={18} /></button>
+        <button className="button secondary compact" onClick={() => open(event.id)}>View event<span className="sr-only"> {event.title}</span></button></div>
     </div>
   </article>;
+}
+
+function FeaturedEvent({ event, open, share, register, busy }: { event: EventInfo; open: (id: number) => void;
+  share: (event: EventInfo) => void; register: (event: EventInfo) => void; busy: boolean }) {
+  const joined = event.isHost || event.registration === 'registered';
+  return <article className="card event-featured-card">
+    <button type="button" className={`event-featured-media${event.hasCover ? '' : ' empty'}`} onClick={() => open(event.id)} aria-label={`View ${event.title}`}>
+      {event.hasCover ? <img src={`/api/events/${event.id}/cover`} alt="" /> : <><CalendarDays size={38} /><span>{event.category}</span></>}
+      <span className="event-featured-label"><Sparkles size={14} /> Featured event</span>
+    </button>
+    <div className="event-featured-content"><div className="event-featured-title"><EventDate event={event} /><div>
+      <span className="status violet">{event.category}</span><h2><button onClick={() => open(event.id)}>{event.title}</button></h2>
+    </div></div>
+      <div className="event-card-meta event-featured-meta"><span><Clock3 size={16} />{eventDate(event.startsAt)}</span><EventFormatLabel event={event} /></div>
+      <p>{event.description}</p>
+      <div className="event-featured-host"><Avatar person={event.host} size={32} /><span>Hosted by <strong>{event.host.name}</strong></span></div>
+      <div className="event-featured-bottom"><span><UsersRound size={17} /> {event.registeredCount} registered</span><div>
+        <button type="button" className="icon-btn event-share-trigger" title="Share event" aria-label={`Share ${event.title}`} onClick={() => share(event)}><Share2 size={18} /></button>
+        <button type="button" className="button secondary" onClick={() => open(event.id)}>View event</button>
+        {!joined && !event.cancelled && !event.ended && <button type="button" className="button primary" disabled={busy} onClick={() => register(event)}>
+          {event.registration === 'invited' ? 'Accept invitation' : 'Register'}</button>}
+      </div></div>
+    </div>
+  </article>;
+}
+
+function EventsSidebar({ events, open }: { events: EventInfo[]; open: (id: number) => void }) {
+  const upcoming = [...events].filter((event) => !event.cancelled && !event.ended)
+    .sort((left,right) => +new Date(left.startsAt) - +new Date(right.startsAt));
+  const focus = upcoming[0] ? new Date(upcoming[0].startsAt) : new Date();
+  const year = focus.getFullYear();
+  const month = focus.getMonth();
+  const firstDay = new Date(year,month,1).getDay();
+  const days = new Date(year,month + 1,0).getDate();
+  const marked = new Set(upcoming.filter((event) => { const date = new Date(event.startsAt); return date.getFullYear() === year && date.getMonth() === month; })
+    .map((event) => new Date(event.startsAt).getDate()));
+  const schedule = upcoming.filter((event) => event.isHost || event.registration === 'registered').slice(0,3);
+  const recommended = upcoming.filter((event) => !event.isHost && event.registration !== 'registered').slice(0,3);
+  return <aside className="events-discovery-aside" aria-label="Event discovery">
+    <section className="card events-schedule-card"><div className="events-aside-title"><CalendarDays size={19} /><h2>Your schedule</h2></div>
+      <div className="events-mini-calendar"><div className="events-calendar-month">{new Intl.DateTimeFormat(undefined,{ month:'long',year:'numeric' }).format(focus)}</div>
+        <div className="events-calendar-week">{['S','M','T','W','T','F','S'].map((day,index) => <span key={`${day}-${index}`}>{day}</span>)}</div>
+        <div className="events-calendar-days">{Array.from({ length:firstDay },(_,index) => <span key={`blank-${index}`} />)}
+          {Array.from({ length:days },(_,index) => <span className={marked.has(index + 1) ? 'marked' : ''} key={index + 1}>{index + 1}</span>)}</div>
+      </div>
+      <div className="events-aside-list">{schedule.length ? schedule.map((event) => <button type="button" key={event.id} onClick={() => open(event.id)}>
+        <span className={`events-aside-accent ${event.format}`} /><span><strong>{event.title}</strong><small>{eventDate(event.startsAt)}</small></span></button>) :
+        <p className="events-aside-empty">Events you register for will appear here.</p>}</div>
+    </section>
+    <section className="card events-recommended-card"><div className="events-aside-title"><Sparkles size={19} /><h2>Recommended for you</h2></div>
+      <div className="events-recommendations">{recommended.length ? recommended.map((event) => <button type="button" key={event.id} onClick={() => open(event.id)}>
+        <span className="events-recommendation-mark">{event.format === 'online' ? <Monitor size={18} /> : <MapPin size={18} />}</span>
+        <span><strong>{event.title}</strong><small>{event.format === 'online' ? 'Online' : event.venue || 'In person'} · {event.registeredCount} registered</small></span>
+      </button>) : <p className="events-aside-empty">New recommendations will appear as events are published.</p>}</div>
+    </section>
+  </aside>;
 }
 
 export function EventsView({ id: eventId, dashboard, action, showPerson, showReport }: {
@@ -86,12 +148,17 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
   const [tab, setTab] = useState('Discussions');
   const [query, setQuery] = useState('');
   const [formatFilter, setFormatFilter] = useState('all');
+  const [timeFilter,setTimeFilter] = useState<'all'|'week'>('all');
   const [modal, setModal] = useState<Modal | null>(null);
   const [formFormat, setFormFormat] = useState<EventFormat>('online');
+  const [coverPreview,setCoverPreview] = useState('');
   const [invitee, setInvitee] = useState('');
   const [error, setError] = useState('');
   const [dialogError, setDialogError] = useState('');
-  const [shareNotice, setShareNotice] = useState('');
+  const [shareEvent,setShareEvent] = useState<EventInfo | null>(null);
+  const [shareQuery,setShareQuery] = useState('');
+  const [shareBusy,setShareBusy] = useState('');
+  const [shareCopied,setShareCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const eventNotice = dashboard.notifications.find((notice) => notice.category === 'Events')?.id;
 
@@ -113,7 +180,7 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     setTab('Discussions');
     setInvitee('');
     setModal(null);
-    setShareNotice('');
+    setShareEvent(null);
   }, [id]);
   useEffect(() => {
     const controller = new AbortController();
@@ -129,6 +196,7 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     if (directory === 'My events' && !item.isHost && item.registration !== 'registered') return false;
     if (directory === 'Invitations' && (item.registration !== 'invited' || item.cancelled || item.ended)) return false;
     if (formatFilter !== 'all' && item.format !== formatFilter) return false;
+    if (timeFilter === 'week') { const starts = new Date(item.startsAt).getTime(); const now = Date.now(); if (starts < now || starts > now + 7 * 86_400_000) return false; }
     return !queryText || `${item.title} ${item.category} ${item.venue ?? 'online'} ${item.host.name}`.toLowerCase().includes(queryText);
   });
 
@@ -139,7 +207,15 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
   function show(next: Modal | null) {
     setDialogError('');
     setFormFormat(next === 'edit' && event ? event.format : 'online');
+    setCoverPreview(next === 'edit' && event?.hasCover ? `/api/events/${event.id}/cover` : '');
     setModal(next);
+  }
+
+  function previewCover(file?: File) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setCoverPreview(typeof reader.result === 'string' ? reader.result : '');
+    reader.readAsDataURL(file);
   }
 
   const refreshAfter: Action = async (path, data, notice, method) => {
@@ -160,13 +236,17 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     setBusy(true);
     setDialogError('');
     try {
-      const fields = Object.fromEntries(new FormData(eventForm.currentTarget));
+      const form = new FormData(eventForm.currentTarget);
+      const fields = Object.fromEntries(form);
       if (modal !== 'discussion') {
         fields.startsAt = new Date(String(fields.startsAt)).toISOString();
         fields.endsAt = new Date(String(fields.endsAt)).toISOString();
+        form.set('startsAt',String(fields.startsAt));
+        form.set('endsAt',String(fields.endsAt));
       }
       const path = modal === 'create' ? 'events' : modal === 'edit' ? `events/${id}` : `events/${id}/posts`;
-      const response = await api<{ id?: number }>(path, { method: modal === 'edit' ? 'PATCH' : 'POST', body: JSON.stringify(fields) });
+      const response = await api<{ id?: number }>(path, { method: modal === 'edit' ? 'PATCH' : 'POST',
+        body: modal === 'discussion' ? JSON.stringify(fields) : form });
       setModal(null);
       if (modal === 'create' && response.id) open(response.id);
       else await load(id);
@@ -177,21 +257,49 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     }
   }
 
-  async function share() {
-    const url = new URL(`/events/${id}`, window.location.origin).href;
+  function openShare(selected:EventInfo) {
+    setDialogError(''); setShareEvent(selected); setShareQuery(''); setShareBusy(''); setShareCopied(false);
+  }
+
+  function eventUrl() {
+    return new URL(`/events/${shareEvent?.id ?? ''}`,window.location.origin).href;
+  }
+
+  async function copyEventLink() {
+    try { await navigator.clipboard.writeText(eventUrl()); setShareCopied(true); }
+    catch { setDialogError('Copy the event link from your browser address bar.'); }
+  }
+
+  async function shareInMessage(person:Person) {
+    if (!shareEvent || shareBusy) return;
+    setShareBusy(person.id);
     try {
-      await navigator.clipboard.writeText(url);
-      setShareNotice('Event link copied.');
-    } catch {
-      setShareNotice(url);
-    }
+      const sent = await action(`messages/${encodeURIComponent(person.id)}`,
+        { body:`You may be interested in ${shareEvent.title}:\n${eventUrl()}` },`Event sent to ${person.name}`);
+      if (sent) setShareEvent(null);
+    } finally { setShareBusy(''); }
+  }
+
+  function shareExternally(destination:'linkedin'|'whatsapp'|'facebook'|'x'|'email') {
+    if (!shareEvent) return;
+    const url = eventUrl();
+    const text = `Join ${shareEvent.title} on LinkedUp`;
+    const links = {
+      linkedin:`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`,
+      whatsapp:`https://wa.me/?text=${encodeURIComponent(`${text}\n${url}`)}`,
+      facebook:`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`,
+      x:`https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`,
+      email:`mailto:?subject=${encodeURIComponent(shareEvent.title)}&body=${encodeURIComponent(`${text}\n\n${url}`)}`
+    };
+    if (destination === 'email') window.location.href=links.email;
+    else window.open(links[destination],'_blank','noopener,noreferrer');
   }
 
   let content;
   if (error) {
     content = <section className="card content-card"><p className="form-error" role="alert">{error}</p><div className="button-row">
       <button className="button secondary" onClick={() => void load(id)}>Try again</button>
-      {id && <button className="button secondary" onClick={() => open(null)}>Back to events</button>}</div></section>;
+      {id && <button className="button secondary" onClick={() => open(null)}><ArrowLeft size={17} /> Back to events</button>}</div></section>;
   } else if (id && event && detail) {
     const registered = event.registration === 'registered';
     const participant = registered || event.isHost;
@@ -200,8 +308,9 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     const registration = (decision: string, notice: string) => run(`events/${id}/registration`, { action: decision }, notice);
     const host = (decision: string, notice: string) => run(`events/${id}/host`, { action: decision }, notice);
     content = <>
-      <button className="text-link group-back" onClick={() => open(null)}>Back to events</button>
+      <button className="text-link group-back" onClick={() => open(null)}><ArrowLeft size={17} /> Back to events</button>
       <section className="card event-detail">
+        {event.hasCover && <img className="event-detail-cover" src={`/api/events/${event.id}/cover`} alt="" />}
         <div className="event-detail-heading"><EventDate event={event} /><div>
           <div className="event-tags"><span className="status violet">{event.category}</span><EventStatus event={event} /></div>
           <h1>{event.title}</h1>
@@ -224,9 +333,9 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
             <button className="button primary" disabled={busy} onClick={() => void registration('check-in', 'Checked in')}><Check size={17} /> Check in</button>}
           {event.checkedInAt && <span className="status green"><Check size={15} /> Checked in</span>}
           {available && <a className="button secondary" href={`/api/events/${id}/calendar`} download><Download size={17} /> Add to calendar</a>}
-          <button className="button secondary" onClick={() => void share()}><Link2 size={17} /> Copy event link</button>
+          <button className="button secondary" onClick={() => openShare(event)}><Share2 size={17} /> Share event</button>
+          {!event.isHost && <ReportAction label="Report event" path={`reports/event/${event.id}`} />}
         </div>
-        {shareNotice && <p className="form-status event-share-notice" role="status">{shareNotice}</p>}
         {registered && available && event.format === 'online' && !detail.meetingUrl && !event.checkedInAt &&
           <p className="field-hint event-share-notice">The meeting link opens 15 minutes before the scheduled start, or when the host goes live.</p>}
       </section>
@@ -290,28 +399,52 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
   } else if (id || !events) {
     content = <p className="muted" role="status">Loading events…</p>;
   } else {
-    content = <>
-      <div className="page-intro"><div><h1>Events</h1><p>Find professional meetups, webinars, and conferences.</p></div>
-        <button className="button primary" onClick={() => show('create')}><Plus size={18} /> Create an event</button></div>
-      <div className="group-tools event-tools"><FilterTabs values={directoryTabs} current={directory} change={(next) => router.push(next === 'My events' ? '/events?tab=mine' : next === 'Invitations' ? '/events?tab=invitations' : '/events', { scroll: false })} />
-        <div className="event-filters"><label className="group-search"><Search size={18} /><span className="sr-only">Search events</span><input
+    const ordered = [...(shown ?? [])].sort((left,right) => +new Date(left.startsAt) - +new Date(right.startsAt));
+    const featured = ordered[0];
+    const remaining = ordered.slice(1);
+    const register = (selected:EventInfo) => { void run(`events/${selected.id}/registration`, { action:'register' },
+      selected.registration === 'invited' ? 'Invitation accepted' : 'Registration confirmed'); };
+    content = <div className="events-directory-page">
+      <div className="page-intro events-page-intro"><div><h1>Events</h1><p>Discover professional events and communities.</p></div>
+        <button className="button primary" onClick={() => show('create')}><Plus size={18} /> Create event</button></div>
+      <div className="events-directory-layout"><main className="events-directory-main">
+        <FilterTabs values={directoryTabs} current={directory} change={(next) => router.push(next === 'My events' ? '/events?tab=mine' : next === 'Invitations' ? '/events?tab=invitations' : '/events', { scroll: false })} />
+        <div className="event-discovery-tools"><label className="group-search"><Search size={18} /><span className="sr-only">Search events</span><input
           placeholder="Search events" value={query} onChange={(change) => setQuery(change.target.value)} /></label>
-          <select aria-label="Event format" value={formatFilter} onChange={(change) => setFormatFilter(change.target.value)}>
-            <option value="all">All formats</option><option value="online">Online</option><option value="in-person">In person</option>
-          </select></div></div>
-      {shown?.length ? <div className="event-grid">{shown.map((item) => <EventCard key={item.id} event={item} open={open} />)}</div> :
-        <Empty title={queryText ? 'No matching events' : directory === 'Invitations' ? 'No event invitations' :
-          directory === 'My events' ? 'No events on your list' : 'No upcoming events'} />}
-    </>;
+          <div className="event-filter-chips" aria-label="Filter events">
+            <button type="button" className={formatFilter === 'all' ? 'active' : ''} onClick={() => setFormatFilter('all')}>All formats</button>
+            <button type="button" className={formatFilter === 'online' ? 'active' : ''} onClick={() => setFormatFilter('online')}><Monitor size={15} /> Online</button>
+            <button type="button" className={formatFilter === 'in-person' ? 'active' : ''} onClick={() => setFormatFilter('in-person')}><MapPin size={15} /> In person</button>
+            <button type="button" className={timeFilter === 'week' ? 'active' : ''} onClick={() => setTimeFilter(timeFilter === 'week' ? 'all' : 'week')}><CalendarDays size={15} /> This week</button>
+          </div></div>
+        {featured ? <><FeaturedEvent event={featured} open={open} share={openShare} register={register} busy={busy} />
+          {remaining.length > 0 && <><div className="events-list-heading"><h2>Upcoming events</h2><span>{remaining.length} event{remaining.length === 1 ? '' : 's'}</span></div>
+            <div className="event-grid">{remaining.map((item) => <EventCard key={item.id} event={item} open={open} share={openShare} />)}</div></>}</> :
+          <Empty title={queryText ? 'No matching events' : directory === 'Invitations' ? 'No event invitations' :
+            directory === 'My events' ? 'No events on your list' : 'No upcoming events'} />}
+      </main><EventsSidebar events={events} open={open} /></div>
+    </div>;
   }
 
   const editing = modal === 'edit' ? event : null;
   const modalTitle = modal === 'create' ? 'Create an event' : modal === 'edit' ? 'Edit event' : 'Start a discussion';
+  const shareLookup = shareQuery.trim().toLowerCase();
+  const shareContacts = dashboard.people.filter((person) => person.connection === 'connected' &&
+    (!shareLookup || `${person.name} ${person.headline} ${person.location}`.toLowerCase().includes(shareLookup)));
   return <>{content}{modal && <Dialog title={modalTitle} close={() => show(null)} error={dialogError}><form className="field-form" onSubmit={save}>
     {modal === 'discussion' ? <>
       <label>Topic<input autoFocus name="topic" required maxLength={140} /></label>
       <label>Post<textarea name="body" rows={5} required maxLength={3000} /></label>
     </> : <>
+      <div className={`event-cover-editor${coverPreview ? ' selected' : ''}`}
+        style={coverPreview ? { backgroundImage:`url(${coverPreview})` } : undefined}>
+        <label title={coverPreview ? 'Change event cover' : 'Add event cover'}><ImagePlus size={19} />
+          <span>{coverPreview ? 'Change cover' : 'Add cover image'}</span>
+          <input type="file" name="coverImage" accept="image/jpeg,image/png,image/webp"
+            onChange={(change) => previewCover(change.target.files?.[0])} />
+        </label>
+      </div>
+      <p className="field-hint event-cover-hint">JPG, PNG or WebP · up to 5 MB</p>
       <label>Event title<input autoFocus name="title" defaultValue={editing?.title} required maxLength={100} /></label>
       <label>Description<textarea name="description" defaultValue={editing?.description} rows={3} required maxLength={3000} /></label>
       <div className="event-form-grid">
@@ -330,5 +463,32 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     </>}
     <div className="dialog-footer"><button type="button" className="button secondary" onClick={() => show(null)}>Cancel</button>
       <button className="button primary" disabled={busy}>{modal === 'discussion' ? 'Publish discussion' : modal === 'edit' ? 'Save changes' : 'Publish event'}</button></div>
-  </form></Dialog>}</>;
+  </form></Dialog>}{shareEvent && <Dialog title="Share event" close={() => setShareEvent(null)} error={dialogError} className="event-share-dialog">
+    <div className="event-share-panel">
+      <div className="event-share-summary">{shareEvent.hasCover ? <img src={`/api/events/${shareEvent.id}/cover`} alt="" /> : <EventDate event={shareEvent} />}
+        <span><strong>{shareEvent.title}</strong><small>{eventDate(shareEvent.startsAt)}</small></span></div>
+      <div className="event-share-message">
+        <h3>Send in a message</h3>
+        <label className="post-share-search"><Search size={16} /><span className="sr-only">Search contacts</span>
+          <input autoFocus value={shareQuery} onChange={(change) => setShareQuery(change.target.value)} placeholder="Search your contacts" maxLength={120} /></label>
+        <div className="post-share-contacts">{shareContacts.map((person) => <button type="button" key={person.id} disabled={Boolean(shareBusy)}
+          onClick={() => void shareInMessage(person)}><Avatar person={person} size={38} /><span><strong>{person.name}</strong>
+            <small>{person.headline || 'LinkedUp contact'}</small></span><Send size={17} /></button>)}
+          {!shareContacts.length && <p className="muted">No matching contacts.</p>}</div>
+      </div>
+      <div className="event-share-destinations">
+        <button type="button" className="post-copy-link" onClick={() => void copyEventLink()}><span className="post-share-app-icon copy"><Link2 size={19} /></span>
+          <span><strong>Copy link</strong><small>{shareCopied ? 'Copied' : 'Copy event URL'}</small></span></button>
+        <div className="event-share-apps"><strong>Share using</strong>
+          <div className="post-share-apps" aria-label="Share using another app">
+            <button type="button" className="post-share-app linkedin" onClick={() => shareExternally('linkedin')}><span className="event-linkedin-mark">in</span><span>LinkedIn</span></button>
+            <button type="button" className="post-share-app whatsapp" onClick={() => shareExternally('whatsapp')}><span className="post-share-app-icon"><MessageCircle size={19} /></span><span>WhatsApp</span></button>
+            <button type="button" className="post-share-app facebook" onClick={() => shareExternally('facebook')}><span className="post-share-app-icon brand-letter">f</span><span>Facebook</span></button>
+            <button type="button" className="post-share-app x-app" onClick={() => shareExternally('x')}><span className="post-share-app-icon brand-letter">X</span><span>X</span></button>
+            <button type="button" className="post-share-app email" onClick={() => shareExternally('email')}><span className="post-share-app-icon"><Mail size={18} /></span><span>Email</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Dialog>}</>;
 }

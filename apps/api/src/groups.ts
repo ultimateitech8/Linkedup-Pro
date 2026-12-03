@@ -11,7 +11,7 @@ type GroupInput = { name: string; description: string; industry: string; locatio
   profileImage?: Cover; backgroundImage?: Cover };
 type GroupSummary = Omit<GroupInput, 'profileImage' | 'backgroundImage'> & {
   id: number; membership: Membership; role: GroupRole | null; memberCount: number; hasProfileImage: boolean; hasBackgroundImage: boolean;
-  notifyPosts: boolean;
+  notifyPosts: boolean; createdAt: string; activityCount: number;
 };
 type LockedGroup = Pick<GroupInput, 'name' | 'visibility'> & { ownerId: string; membership: Membership; role: GroupRole | null };
 export type MemberDecision = 'invite' | 'approve' | 'decline' | 'promote' | 'demote' | 'transfer' | 'remove';
@@ -28,9 +28,10 @@ const membershipFields = `COALESCE(m.membership,'none') AS membership,
   COALESCE(m.notify_posts,true) AS "notifyPosts"`;
 const viewerMembership = 'LEFT JOIN group_members m ON m.group_id=g.id AND m.user_id=$1';
 const groupsQuery = `
-  SELECT g.id,g.name,g.description,g.industry,g.location,g.visibility,
+  SELECT g.id,g.name,g.description,g.industry,g.location,g.visibility,g.created_at AS "createdAt",
     g.profile_image IS NOT NULL AS "hasProfileImage",g.background_image IS NOT NULL AS "hasBackgroundImage",${membershipFields},
-    (SELECT count(*)::int FROM group_members gm WHERE gm.group_id=g.id AND gm.membership='active') AS "memberCount"
+    (SELECT count(*)::int FROM group_members gm WHERE gm.group_id=g.id AND gm.membership='active') AS "memberCount",
+    (SELECT count(*)::int FROM posts gp WHERE gp.group_id=g.id AND gp.hidden_at IS NULL AND gp.group_hidden_at IS NULL) AS "activityCount"
   FROM professional_groups g ${viewerMembership}`;
 const memberFields = 'u.id,u.name,u.image,COALESCE(p.headline,\'\') AS headline';
 const groupPeople = `FROM group_members m JOIN "user" u ON u.id=m.user_id LEFT JOIN profiles p ON p.user_id=u.id`;
@@ -106,8 +107,11 @@ export async function viewGroup(member: string, id: number) {
       `SELECT ${memberFields},m.created_at AS "requestedAt"
        ${groupPeople} WHERE m.group_id=$1 AND m.membership='pending' ORDER BY m.created_at,u.id LIMIT 100`, [id]
     ) : null,
-    manage ? db.query(
-      `SELECT ${memberFields}
+    group.membership === 'active' ? db.query(
+      `SELECT ${memberFields},COALESCE(p.location,'') AS location,
+        COALESCE((SELECT experience.organization FROM profile_entries experience
+          WHERE experience.user_id=u.id AND experience.kind='experience' AND btrim(experience.organization)<>''
+          ORDER BY experience.current DESC,experience.id DESC LIMIT 1),'') AS company
        FROM connections c JOIN "user" u ON u.id=CASE WHEN c.sender=$1 THEN c.recipient ELSE c.sender END
        LEFT JOIN profiles p ON p.user_id=u.id
        WHERE c.accepted AND (c.sender=$1 OR c.recipient=$1) AND NOT EXISTS (
@@ -214,6 +218,33 @@ export async function reportGroup(member:string,id:number,reason:string) {
     SELECT id,$2,$3 FROM professional_groups WHERE id=$1 ON CONFLICT(group_id,user_id) DO UPDATE SET reason=EXCLUDED.reason,created_at=now()`,[id,member,reason]);
   if (!result.rowCount) throw new NotFoundException('This group is unavailable.');
   return { ok:true };
+}
+
+export async function inviteConnections(member:{ id:string; name:string },id:number,targets:string[]) {
+  const recipients = await withGroup(member.id,id,async (client,group) => {
+    if (group.membership !== 'active') throw new ForbiddenException('Join this group before inviting connections.');
+    if (!targets.length || targets.includes(member.id)) throw new BadRequestException('Choose one or more of your connections.');
+    const invited = await client.query<{ user_id:string }>(`WITH selected AS (
+      SELECT DISTINCT unnest($3::text[]) AS user_id
+    ), eligible AS (
+      SELECT selected.user_id FROM selected WHERE EXISTS (
+        SELECT 1 FROM connections connection WHERE connection.accepted AND
+          ((connection.sender=$2 AND connection.recipient=selected.user_id) OR
+           (connection.sender=selected.user_id AND connection.recipient=$2))
+      ) AND NOT EXISTS (
+        SELECT 1 FROM group_members existing WHERE existing.group_id=$1 AND existing.user_id=selected.user_id
+      )
+    ) INSERT INTO group_members(group_id,user_id,membership)
+      SELECT $1,user_id,'invited' FROM eligible ON CONFLICT DO NOTHING RETURNING user_id`,[id,member.id,targets]);
+    if (invited.rows.length !== targets.length) {
+      throw new ConflictException('One or more selected connections are already members, pending, invited, or unavailable.');
+    }
+    await client.query(`INSERT INTO notifications(user_id,message,category)
+      SELECT unnest($1::text[]),$2,'Groups'`,[invited.rows.map((row) => row.user_id),`${member.name} invited you to ${group.name}.`]);
+    return invited.rows.map((row) => row.user_id);
+  });
+  recipients.forEach(notifyMember);
+  return { invited:recipients.length };
 }
 
 export async function sendGroupDigests() {

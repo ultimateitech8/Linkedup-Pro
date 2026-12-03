@@ -385,7 +385,7 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
       </details>
     </nav>
     <main className="main-content" id="main-content" tabIndex={-1}>
-      <div className={activeView === 'home' ? 'workspace' : 'workspace other-view'}>
+      <div className={activeView === 'home' || activeView === 'events' ? 'workspace' : 'workspace other-view'}>
         {children}
       </div>
     </main>
