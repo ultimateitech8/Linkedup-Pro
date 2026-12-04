@@ -130,7 +130,7 @@ export async function findJobs(member: string, filter: z.output<typeof jobFinder
 export async function savedJobs(member: string, after?: number) {
   const { rows } = await db.query<{ id: number }>(`SELECT ${jobFields}
     FROM saved_jobs saved JOIN jobs j ON j.id=saved.job_id
-    WHERE saved.user_id=$1 AND j.moderation_hidden_at IS NULL AND ($2::int IS NULL OR j.id<$2)
+    WHERE saved.user_id=$1 AND j.publication_status='published' AND j.moderation_hidden_at IS NULL AND ($2::int IS NULL OR j.id<$2)
     ORDER BY j.id DESC LIMIT ${jobsPageSize + 1}`, [member,after ?? null]);
   const jobs = rows.slice(0,jobsPageSize);
   return { jobs, next: rows.length > jobsPageSize ? jobs[jobs.length - 1].id : null };
@@ -165,7 +165,9 @@ export const matchingJobAlerts = `SELECT DISTINCT a.user_id,j.title || ' matches
     ON (a.company_id IS NULL OR a.company_id=j.company_id)
     AND (a.work_mode='' OR a.work_mode=j.work_mode) AND (a.employment_type='' OR a.employment_type=j.employment_type)
     AND (a.location='' OR strpos(lower(j.location),lower(a.location))>0)
-    AND (a.keyword='' OR strpos(${jobKeyword},lower(a.keyword))>0) WHERE a.user_id<>$1 AND ${openJob}`;
+    AND (a.keyword='' OR strpos(${jobKeyword},lower(a.keyword))>0) WHERE a.user_id<>$1 AND ${openJob}
+    AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id=a.user_id AND n.job_id=j.id
+      AND n.category='Jobs' AND n.message LIKE '% matches a job alert.')`;
 
 export async function requireHiringJob(member: string, job: number) {
   const { rows: [found] } = await db.query('SELECT j.id,j.title FROM jobs j WHERE j.id=$2 AND '+managesJob('$1'), [member,job]);

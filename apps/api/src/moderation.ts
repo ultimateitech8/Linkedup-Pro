@@ -1,5 +1,8 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import { db } from './database.js';
+import { writePlatformAudit } from './platform-admin.js';
+import { transaction } from './transaction.js';
 import { canReadPost, visiblePosts } from './posts.js';
 
 export async function reportPost(post: number, reporter: string, reason: string) {
@@ -55,29 +58,25 @@ export async function loadModeration() {
 }
 
 export async function reviewPost(post: number, moderator: string, action: 'dismiss' | 'hide' | 'restore') {
-  const client = await db.connect();
-  try {
-    await client.query('BEGIN');
-    const found = (await client.query('SELECT hidden_at FROM posts WHERE id=$1 FOR UPDATE', [post])).rows[0];
-    if (!found) throw new NotFoundException('This post is unavailable.');
-    let reviewCount = 0;
-    if (action === 'restore') {
-      if (!found.hidden_at) throw new ConflictException('This post is already visible.');
-      await client.query('UPDATE posts SET hidden_at=NULL WHERE id=$1', [post]);
-    } else {
-      if (found.hidden_at) throw new ConflictException('This post is already hidden.');
-      const reviewed = await client.query('UPDATE post_reports SET reviewed_at=now() WHERE post_id=$1 AND reviewed_at IS NULL', [post]);
-      if (!reviewed.rowCount) throw new ConflictException('This report has already been reviewed.');
-      reviewCount = reviewed.rowCount;
-      if (action === 'hide') await client.query('UPDATE posts SET hidden_at=now() WHERE id=$1', [post]);
-    }
-    await client.query('INSERT INTO post_reviews(post_id,moderator_id,action,report_count) VALUES($1,$2,$3,$4)',
-      [post, moderator, action, reviewCount]);
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
+  await transaction((client) => applyPostReview(client,post,moderator,action,'Reviewed from Posts and messages.'));
+}
+
+export async function applyPostReview(client: PoolClient, post: number, moderator: string,
+  action: 'dismiss' | 'hide' | 'restore', reason: string) {
+  const found = (await client.query('SELECT hidden_at FROM posts WHERE id=$1 FOR UPDATE', [post])).rows[0];
+  if (!found) throw new NotFoundException('This post is unavailable.');
+  let reviewCount = 0;
+  if (action === 'restore') {
+    if (!found.hidden_at) throw new ConflictException('This post is already visible.');
+    await client.query('UPDATE posts SET hidden_at=NULL WHERE id=$1', [post]);
+  } else {
+    if (found.hidden_at) throw new ConflictException('This post is already hidden.');
+    const reviewed = await client.query('UPDATE post_reports SET reviewed_at=now() WHERE post_id=$1 AND reviewed_at IS NULL', [post]);
+    if (!reviewed.rowCount) throw new ConflictException('This report has already been reviewed.');
+    reviewCount = reviewed.rowCount;
+    if (action === 'hide') await client.query('UPDATE posts SET hidden_at=now() WHERE id=$1', [post]);
   }
+  await client.query('INSERT INTO post_reviews(post_id,moderator_id,action,report_count) VALUES($1,$2,$3,$4)',
+    [post, moderator, action, reviewCount]);
+  await writePlatformAudit(client,moderator,action,'post',String(post),reason);
 }

@@ -43,12 +43,12 @@ export function AccountSecurity({ dashboard,reload }: { dashboard: Dashboard; re
       <p className="form-error" role="alert">{status || (mutation.error && !modal ? mutation.error : snapshot && 'error' in snapshot && snapshot.error)}</p>}
     <article className="admin-row">
       <header><div><h3>Authenticator app</h3></div><span className="status violet">{dashboard.me.twoFactorEnabled ? 'On' : 'Off'}</span></header>
-      {dashboard.me.twoFactorEnabled && dashboard.me.isModerator
+      {dashboard.me.twoFactorEnabled && dashboard.me.isPlatformStaff
         ? <a className="button secondary compact" href="/admin">Open Administration</a>
         : <button className="button secondary compact" onClick={() => setModal(dashboard.me.twoFactorEnabled ? 'disable' : 'enable')}>
           {dashboard.me.twoFactorEnabled ? 'Turn off two-step verification' : 'Set up two-step verification'}</button>}
     </article>
-    {!!dashboard.loginProviders?.length && (dashboard.me.twoFactorEnabled || dashboard.me.isModerator) &&
+    {!!dashboard.loginProviders?.length && (dashboard.me.twoFactorEnabled || dashboard.me.isPlatformStaff) &&
       <p className="muted">This account uses its Linkedup Pro password for sign-in.</p>}
     {dashboard.loginProviders?.map((provider) => <article className="admin-row" key={provider}>
       <header><div><h3>{providerLabels[provider]}</h3></div><span className="status">{linked.has(provider) ? 'Linked' : 'Available'}</span></header>
@@ -56,7 +56,7 @@ export function AccountSecurity({ dashboard,reload }: { dashboard: Dashboard; re
         {linked.has(provider) ? <button className="button secondary compact" disabled={mutation.busy || !data}
           onClick={async () => { if (await mutation.save('auth/unlink-account',{ providerId: provider })) refresh(); }}>
           Disconnect {providerLabels[provider]}</button> :
-          <button className="button secondary compact" disabled={!data || linking || dashboard.me.twoFactorEnabled || dashboard.me.isModerator}
+          <button className="button secondary compact" disabled={!data || linking || dashboard.me.twoFactorEnabled || dashboard.me.isPlatformStaff}
             onClick={async () => {
               setStatus(''); setLinking(true);
               const address = window.location.origin;

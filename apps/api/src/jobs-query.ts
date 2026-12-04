@@ -1,10 +1,9 @@
 import { managesJob } from './company-access.js';
 import { verifiedCompany } from './company-verification.js';
 import { db } from './database.js';
+import { jobDeadlineReached, openJob } from './job-visibility.js';
 
-export const publishedJob = 'NOT j.closed AND j.moderation_hidden_at IS NULL';
-export const jobDeadlineReached = (alias = 'j') => `${alias}.application_deadline < (now() AT TIME ZONE 'UTC')::date`;
-export const openJob = `${publishedJob} AND NOT COALESCE(${jobDeadlineReached()},false)`;
+export { jobDeadlineReached, openJob, publishedJob } from './job-visibility.js';
 export const hiringListingFields = `j.application_deadline::text AS "applicationDeadline",j.interview_stages AS "interviewStages",
   COALESCE(j.listing_updated_at,j.created_at) AS "listingUpdatedAt",COALESCE(${jobDeadlineReached()},false) AS "deadlinePassed"`;
 
@@ -18,14 +17,16 @@ export const jobFields = `
   ${hiringListingFields},
   (j.closed OR j.moderation_hidden_at IS NOT NULL) AS closed,(j.moderation_hidden_at IS NOT NULL) AS "hiddenByModeration",j.owner_id AS "ownerId",
   j.created_at AS "createdAt",j.publicly_listed AS "publiclyListed",${managesJob('$1')} AS "canManage",
+  j.publication_status AS "publicationStatus",
+  CASE WHEN ${managesJob('$1')} THEN j.publication_note END AS "publicationNote",
   j.screening_questions AS "screeningQuestions",j.apply_url AS "applyUrl",j.experience_level AS "experienceLevel",
   j.salary_min AS "salaryMin",j.salary_currency AS "salaryCurrency",
   EXISTS(SELECT 1 FROM saved_jobs s WHERE s.job_id=j.id AND s.user_id=$1) AS saved
 `;
 
 export const jobVisibility = `(${openJob}) OR ${managesJob('$1')}
-  OR EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.user_id=$1)
-  OR (j.moderation_hidden_at IS NULL AND EXISTS(SELECT 1 FROM saved_jobs s WHERE s.job_id=j.id AND s.user_id=$1))`;
+  OR (j.publication_status='published' AND (EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.user_id=$1)
+  OR (j.moderation_hidden_at IS NULL AND EXISTS(SELECT 1 FROM saved_jobs s WHERE s.job_id=j.id AND s.user_id=$1))))`;
 
 export async function similarJobs(id: number, publicOnly: boolean) {
   const { rows } = await db.query(`SELECT j.id,j.title,COALESCE(c.name,j.company) AS company,

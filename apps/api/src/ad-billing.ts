@@ -6,6 +6,7 @@ import { adPriceId, hostedUrl, liveMode, stripe, stripeId, stripeRequest } from 
 import { managesCompany } from './company-access.js';
 import { appOrigin, db } from './database.js';
 import { notifyMember } from './realtime.js';
+import { openJob } from './job-visibility.js';
 
 const unit = 1000;
 export const adBillingRequired = Boolean(process.env.STRIPE_AD_PACK_PRICE_ID?.trim());
@@ -26,7 +27,7 @@ async function activeCampaign(client: PoolClient, member: string, id: number) {
     AND ${managesCompany('a.company_id','$1')} AND a.payment_required AND a.review_status='approved'
     AND a.state='active' AND a.delivered<a.budget AND (a.ends_at IS NULL OR a.ends_at>now()+interval '35 minutes')
     AND (a.objective<>'job' OR EXISTS(SELECT 1 FROM jobs j WHERE j.id=a.job_id AND
-      j.company_id=a.company_id AND NOT j.closed AND j.moderation_hidden_at IS NULL))
+      j.company_id=a.company_id AND ${openJob}))
     AND (a.format<>'Sponsored post' OR EXISTS(SELECT 1 FROM posts p WHERE p.id=a.post_id
       AND p.company_id=a.company_id AND p.hidden_at IS NULL AND p.company_hidden_at IS NULL))
     FOR UPDATE OF a`, [member,id]);

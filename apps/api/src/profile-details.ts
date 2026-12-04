@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { db, emailEnabled } from './database.js';
+import { canReadPost, visiblePosts } from './posts.js';
 import type { Cover } from './publication-cover.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -177,18 +178,21 @@ export async function setRecommendationVisibility(member: string, author: string
 export async function getProfileDetails(member: string, viewer: string) {
   const result = await db.query(`SELECT COALESCE(p.headline,'') AS headline,COALESCE(p.contact_email,'') AS "contactEmail",COALESCE(p.website,'') AS website,
     COALESCE(p.career_status,'') AS "careerStatus",p.public_slug AS "publicSlug",
+    COALESCE(p.public_profile,false) AS "publicProfile",
+    COALESCE(p.public_profile AND 'contact'=ANY(p.public_sections),false) AS "contactVisible",
     EXISTS(SELECT 1 FROM profile_media m WHERE m.user_id=u.id AND m.kind='banner') AS "hasBanner"
     FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.id=$1 AND (u.id=$2 OR $3 OR u."emailVerified")`, [member,viewer,!emailEnabled]);
   if (!result.rows[0]) throw new NotFoundException('This profile is unavailable.');
   const [entries,skills,recommendations,articles] = await Promise.all([
     profileEntries(member),profileSkills(member,viewer),profileRecommendations(member,viewer),profileArticles(member)
   ]);
-  const { headline, ...details } = result.rows[0];
+  const { headline, contactEmail, website, ...details } = result.rows[0];
   const experience = entries.find((entry) => entry.kind === 'experience' && entry.current);
   const education = entries.find((entry) => entry.kind === 'education' && entry.current);
   const legacy = /^(.+?)\s+at\s+([\p{Lu}\p{N}].*)$/u.exec(headline.trim());
   const current = experience ?? education;
   const role = headline && !legacy ? headline : current?.title || legacy?.[1] || '';
+  const position = current?.title || legacy?.[1] || headline || '';
   const organization = current?.organization || legacy?.[2] || '';
   let companyId: number | null = null;
   if (organization && current?.kind !== 'education') {
@@ -200,5 +204,17 @@ export async function getProfileDetails(member: string, viewer: string) {
       ORDER BY approved DESC,company.id LIMIT 2`, [organization,member]);
     if (first && (!second || (first.approved && !second.approved))) companyId = first.id;
   }
-  return { ...details, intro: { role, organization, companyId }, entries, skills, recommendations, articles };
+  const canSeeContact = details.contactVisible || member === viewer;
+  return { ...details, contactEmail: canSeeContact ? contactEmail : '', website: canSeeContact ? website : '',
+    intro: { role, position, organization, companyId }, entries, skills, recommendations, articles };
+}
+
+export async function memberProfileActivity(viewer: string, member: string) {
+  return (await db.query(`SELECT post.id, left(post.body,360) AS body,post.created_at AS "createdAt"
+    FROM posts post JOIN "user" author ON author.id=post.author_id
+    WHERE post.author_id=$2 AND post.company_id IS NULL AND post.group_id IS NULL AND post.event_id IS NULL
+      AND ($3 OR author."emailVerified") AND ${visiblePosts} AND ${canReadPost}
+      AND ($1<>$2 OR post.audience='members')
+      AND NOT EXISTS(SELECT 1 FROM platform_suspensions suspended WHERE suspended.member_id=author.id)
+    ORDER BY post.created_at DESC,post.id DESC LIMIT 3`, [viewer,member,!emailEnabled])).rows;
 }

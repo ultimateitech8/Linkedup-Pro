@@ -20,7 +20,8 @@ export type Recommendation = { authorId: string; name: string; body: string; vis
 export type ProfileArticle = { id: number; title: string; excerpt: string };
 export type ProfileDetails = {
   contactEmail: string; website: string; careerStatus: 'open-to-work' | 'hiring' | ''; publicSlug: string | null; hasBanner: boolean;
-  intro: { role: string; organization: string; companyId: number | null };
+  publicProfile: boolean; contactVisible: boolean;
+  intro: { role: string; position: string; organization: string; companyId: number | null };
   entries: ProfileEntry[]; skills: ProfileSkill[]; recommendations: Recommendation[]; articles: ProfileArticle[];
 };
 export const profileStatus = { 'open-to-work': 'Open to work', hiring: 'Hiring' } as const;

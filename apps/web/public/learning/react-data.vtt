@@ -1,0 +1,35 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.002
+A request is not just success or
+failure. A result with no items needs
+
+00:00:04.002 --> 00:00:07.947
+an empty state. A failed request
+should keep the search term and give
+
+00:00:07.947 --> 00:00:09.320
+the user a way to retry.
+
+00:00:09.770 --> 00:00:14.018
+If the user changes the query, a
+slower response can arrive late.
+Cancel
+
+00:00:14.018 --> 00:00:18.090
+the previous request, or check that
+the response still belongs to the
+
+00:00:18.090 --> 00:00:18.857
+active query.
+
+00:00:19.307 --> 00:00:23.252
+Use the network tools to slow one
+request and trigger a second search.
+
+00:00:23.252 --> 00:00:27.084
+Confirm that the latest results stay
+visible and that retry uses the
+
+00:00:27.084 --> 00:00:28.042
+same search term.

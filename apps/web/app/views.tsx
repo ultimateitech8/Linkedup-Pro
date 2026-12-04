@@ -1,11 +1,12 @@
 'use client';
 
+import { MemberSupport } from './member-support';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BadgeCheck, BriefcaseBusiness, ChartNoAxesColumn, Check, ChevronDown, ChevronRight, Clock3, Copy, Globe2, ImagePlus, Mail, MapPin,
-  Pencil, PenLine, Plus, Search, Settings, Share2, Sparkles, Star, UsersRound
+  Megaphone, Pencil, PenLine, Plus, Search, Settings, Share2, Sparkles, Star, UsersRound
 } from 'lucide-react';
 import {
   Avatar, Dialog, Empty, FeedPost, HomeAside, ProfilePreview, ProjectItem, ResumeLink, SortSelect, Timeline
@@ -16,6 +17,7 @@ import { ago, day, type Action, type Dashboard, type Person, type Post, type Vie
 import { PublicProfileSettings } from './public-profile-settings';
 import { ProfileIntro } from './profile-intro';
 import { ProfileRecords, useProfileDetails } from './profile-records';
+import { ProfileWorkCard } from './profile-work';
 import { profilePicture } from './profile-records-data';
 import { ScheduledFeed } from './scheduled-feed';
 import { HiringWorkspace, ScreeningAnswers } from './hiring-workspace';
@@ -26,14 +28,6 @@ import { ConnectedApps } from './connected-apps';
 import { AccountDataSettings } from './account-data-settings';
 import { jobPageHref, onboardingHref } from './public-data';
 
-export type NetworkPersonActions = {
-  following: boolean;
-  follow: (active: boolean) => Promise<boolean>;
-  requestConnection?: Action;
-  requestIntro?: () => void;
-  suggestionReasons: string[];
-};
-
 export type Modal =
   | { kind: 'create'; draft?: string; jobId?: number; initial?: 'media' | 'poll' | 'collaborate' }
   | { kind: 'profile'; focus?: 'headline' | 'about' | 'skills' }
@@ -41,7 +35,7 @@ export type Modal =
   | { kind: 'newJob'; company?: { id: number; name: string } }
   | { kind: 'job'; id: number }
   | { kind: 'report' | 'editJob'; id: number }
-  | { kind: 'person'; id: string; network?: NetworkPersonActions };
+  | { kind: 'person'; id: string };
 type Props = {
   dashboard: Dashboard; action: Action; show: (modal: Modal) => void; go: (view: View) => void;
   showPerson: (id: string) => void;
@@ -70,6 +64,8 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
   const { snapshot: single, refresh: refreshPost } = useApiResource<Post>(route.post ? `posts/${route.post}` : null);
   const { snapshot: search, refresh: refreshSearch } = useApiResource<{ posts: Post[]; next: number | null }>(
     !route.post && route.q ? `feed/search?q=${encodeURIComponent(route.q)}&offset=${route.offset}` : null);
+  const { snapshot: platformUpdates } = useApiResource<{ id:number;title:string;body:string;publishedAt:string }[]>(
+    route.post || route.q ? null : 'platform-announcements');
   const recent = dashboard.posts.filter((post) => (!post.groupId || post.showGroupInFeed) && !post.eventId && (!post.company || post.followsCompany)).slice(0, 60);
   const connected = new Set(dashboard.people.filter((person) => person.connection === 'connected').map((person) => person.id));
   const skills = dashboard.me.skills.map((skill) => skill.toLowerCase());
@@ -92,6 +88,10 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
   return <>
     <div className="home-grid">
       <div className="feed-column">
+        {platformUpdates && 'data' in platformUpdates && platformUpdates.data.map((item) => <section key={item.id} className="card content-card platform-announcement">
+          <div><Megaphone size={16} aria-hidden="true" /> <span>Linkedup Pro announcement</span><time dateTime={item.publishedAt}>{day(item.publishedAt)}</time></div>
+          <h2>{item.title}</h2><p>{item.body}</p>
+        </section>)}
         <section className="card inline-post-composer" aria-label="Create a post">
           <div className="inline-composer-start">
             <Avatar person={dashboard.me} size={46} />
@@ -253,6 +253,8 @@ function ShareProfile({ memberId, publicPath }: { memberId: string; publicPath?:
     <summary className="button secondary"><Share2 size={16} aria-hidden="true" /> Share profile <ChevronDown size={14} aria-hidden="true" /></summary>
     <div className="menu-panel profile-share-panel">
       <button type="button" onClick={() => void copy()}><Copy size={16} aria-hidden="true" /> {publicPath ? 'Copy link' : 'Copy member link'}</button>
+      <Link href={`/members/${encodeURIComponent(memberId)}`} onClick={() => { if (menu.current) menu.current.open = false; }}>
+        <UsersRound size={16} aria-hidden="true" /> Preview as member</Link>
       {publicPath && <Link href={publicPath} onClick={() => { if (menu.current) menu.current.open = false; }}>
         <Globe2 size={16} aria-hidden="true" /> Preview public profile</Link>}
       <Link href="/settings#public-profile" onClick={() => { if (menu.current) menu.current.open = false; }}>
@@ -268,6 +270,7 @@ function ShareProfile({ memberId, publicPath }: { memberId: string; publicPath?:
 
 export function Profile({ dashboard, show, action, showPerson }: Props) {
   const me = dashboard.me;
+  const [featuredSkill,setFeaturedSkill] = useState<string>();
   const [addSectionRequest,setAddSectionRequest] = useState(0);
   const [detailsRequest,setDetailsRequest] = useState(0);
   const [memberAboutOpen,setMemberAboutOpen] = useState(false);
@@ -291,6 +294,9 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
   const activityData = profileActivity && 'data' in profileActivity ? profileActivity.data : undefined;
   const activityItems = (activityData?.items ?? fallbackActivity).slice(0,3);
   const publicProjects = dashboard.projects.filter((project) => project.isPublic !== false);
+  const reviewedWorkFor = (skill:string) => dashboard.projects.filter((project) =>
+    project.learningSkills?.some((item) => item.toLowerCase()===skill.toLowerCase()));
+  const filteredWork = featuredSkill ? reviewedWorkFor(featuredSkill) : dashboard.projects;
   const strengthItems = [
     { label: 'Add a profile photo', complete: Boolean(me.image), open: () => setDetailsRequest((value) => value + 1) },
     { label: 'Write a professional headline', complete: Boolean(me.headline.trim()), open: () => show({ kind: 'profile', focus: 'headline' }) },
@@ -363,7 +369,7 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
               <ProfileIntro headline={me.headline} location={me.location} details={details} />
               <div className="profile-page-meta">
                 <Link href="/network?tab=connections">{me.connections} {me.connections === 1 ? 'connection' : 'connections'}</Link>
-                <Link href="#featured-work">{publicProjects.length} public {publicProjects.length === 1 ? 'project' : 'projects'}</Link>
+                <Link href="#featured-work" onClick={() => setFeaturedSkill(undefined)}>{publicProjects.length} public {publicProjects.length === 1 ? 'project' : 'projects'}</Link>
               </div>
             </div>
             <div className="profile-page-actions">
@@ -382,7 +388,9 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
         <section id="featured-work" className="card content-card profile-featured-work" aria-labelledby="featured-work-heading" tabIndex={-1}>
           <div className="section-heading"><div><h2 id="featured-work-heading"><Star size={19} /> Featured work</h2><p className="muted">Projects that demonstrate your contribution.</p></div>
             <button className="button secondary compact" onClick={() => show({ kind: 'project' })}><Plus size={17} /> Add project</button></div>
-          {dashboard.projects.length ? <div className="profile-project-grid">{dashboard.projects.map((project) => <ProjectItem project={project} key={project.id} />)}</div> :
+          {featuredSkill && <div className="project-tags"><span className="status violet">{featuredSkill}</span>
+            <button className="text-link" type="button" onClick={() => setFeaturedSkill(undefined)}>Show all projects</button></div>}
+          {filteredWork.length ? <div className="profile-project-grid">{filteredWork.map((project) => <ProfileWorkCard project={project} action={action} key={project.id} />)}</div> :
             <p className="muted profile-empty-copy">Add work you’re proud of and describe what you contributed.</p>}
         </section>
 
@@ -405,7 +413,8 @@ export function Profile({ dashboard, show, action, showPerson }: Props) {
         </section>
 
         <ProfileRecords id={me.id} viewer={me.id} action={action} resource={detailsResource} hasPhoto={Boolean(me.image)}
-          showOwnActions={false} hideContact addRequest={addSectionRequest} detailsRequest={detailsRequest} />
+          showOwnActions={false} hideContact addRequest={addSectionRequest} detailsRequest={detailsRequest}
+          evidenceTarget="#featured-work" evidenceForSkill={(skill) => reviewedWorkFor(skill).length ? () => setFeaturedSkill(skill) : undefined} />
 
         {!!dashboard.pendingProjects.length && <section className="card content-card"><h2>Verification requests</h2>
           {dashboard.pendingProjects.map((project) => <div className="verification-request" key={project.id}>
@@ -541,6 +550,7 @@ export function SettingsView({ dashboard, action, demo, logout, reload }: {
       {dashboard.demoMode && <button className="button secondary" onClick={demo}>Switch demo account</button>}</div></section>
     <AccountSecurity dashboard={dashboard} reload={reload} />
     <ConnectedApps />
+    <MemberSupport />
     <AccountDataSettings demo={dashboard.demoMode && /^(alex|maya|jordan|priya|daniel)@example\.test$/.test(dashboard.me.email)} />
     <PublicProfileSettings profile={dashboard.me} action={action} />
     <section className="card content-card"><h2>Recruiter discovery</h2>

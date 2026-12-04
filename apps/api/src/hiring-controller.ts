@@ -1,8 +1,9 @@
-import { Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { positiveId, read, requireUser } from './access.js';
-import { managesJob } from './company-access.js';
+import { companyCapability, managesJob } from './company-access.js';
+import { transaction } from './transaction.js';
 import { db } from './database.js';
 import { alertInput, candidateFilters, findCandidates, findJobs, jobFinderInput, jobListingInput, requireHiringJob, saveAlert,
   savedJobs, suggestCandidateFilters } from './hiring.js';
@@ -10,6 +11,9 @@ import { inboxMemberId } from './inbox.js';
 import { openJob } from './jobs-query.js';
 
 const managedApplication = `SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=$2 AND ${managesJob('$1')}`;
+function applicationHost(url: string | null) {
+  return url ? URL.parse(url)?.hostname ?? url : null;
+}
 const csvCell = (value: unknown) => {
   const text = String(value ?? '');
   const escaped = /^\s*[=+\-@]|^[\t\r\n]/.test(text) ? "'" + text : text;
@@ -20,7 +24,12 @@ const csvCell = (value: unknown) => {
 export class HiringController {
   @Get('job-search')
   async search(@Req() request: Request, @Query() query: unknown) {
-    return findJobs((await requireUser(request)).id,read(jobFinderInput,query));
+    const user = await requireUser(request);
+    const filter = read(jobFinderInput,query);
+    const jobs = await findJobs(user.id,filter);
+    await db.query(`INSERT INTO platform_job_search_visits(user_id,day) VALUES($1,(now() AT TIME ZONE 'UTC')::date)
+      ON CONFLICT DO NOTHING`,[user.id]);
+    return jobs;
   }
 
   @Get('job-search/companies')
@@ -63,18 +72,35 @@ export class HiringController {
   async editListing(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
     const fields = read(jobListingInput,body);
-    const result = await db.query(`UPDATE jobs j SET title=$3,company=CASE WHEN j.company_id IS NULL THEN $4 ELSE j.company END,
-      location=$5,work_mode=$6,employment_type=$7,salary=$8,description=$9,response_date=$10,required_skills=$11,publicly_listed=$12,
-      screening_questions=$13,apply_url=$14,experience_level=$15,salary_min=$16,salary_currency=$17,
-      application_deadline=CASE WHEN $18::boolean THEN $19::date ELSE j.application_deadline END,
-      interview_stages=COALESCE($20,j.interview_stages),listing_updated_at=now()
-      WHERE j.id=$2 AND ${managesJob('$1')} AND NOT j.closed AND (j.company_id IS NOT NULL OR $4<>'')`,
-    [user.id,read(positiveId,id),fields.title,fields.company,fields.location,fields.workMode,fields.employmentType,
+    const jobId = read(positiveId,id);
+    return transaction(async (client) => {
+      const { rows:[job] } = await client.query(`SELECT j.company_id,j.company,j.apply_url,j.publication_status,
+        EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id) AS has_applications
+        FROM jobs j WHERE j.id=$2 AND ${managesJob('$1')} AND NOT j.closed FOR UPDATE OF j`, [user.id,jobId]);
+      if (!job) throw new NotFoundException('This job is unavailable for editing.');
+      const companyId = fields.companyId ?? job.company_id;
+      const companyChanged = companyId!==job.company_id;
+      if (companyChanged && job.has_applications) throw new BadRequestException('Listings with applications must stay with the original employer.');
+      const company = companyId ? (await client.query(`SELECT name FROM professional_companies WHERE id=$1
+        AND ${companyCapability('$1','$2','hiring')}`, [companyId,user.id])).rows[0]?.name : fields.company;
+      if (!company) throw new BadRequestException('Choose a company you can hire for or enter a company name.');
+      const requiresReview = companyChanged || (!companyId && company!==job.company)
+        || applicationHost(fields.applyUrl || null)!==applicationHost(job.apply_url) || job.publication_status!=='published';
+      await client.query(`UPDATE jobs j SET title=$2,company=$3,company_id=$20,
+      location=$4,work_mode=$5,employment_type=$6,salary=$7,description=$8,response_date=$9,required_skills=$10,publicly_listed=$11,
+      screening_questions=$12,apply_url=$13,experience_level=$14,salary_min=$15,salary_currency=$16,
+      application_deadline=CASE WHEN $17::boolean THEN $18::date ELSE j.application_deadline END,
+      interview_stages=COALESCE($19,j.interview_stages),listing_updated_at=now(),
+      publication_status=CASE WHEN $21 THEN 'pending' ELSE publication_status END,
+      publication_note=CASE WHEN $21 THEN 'The updated listing is awaiting staff review.' ELSE publication_note END,
+      review_requested_at=CASE WHEN $21 THEN clock_timestamp() ELSE review_requested_at END
+      WHERE j.id=$1`,
+    [jobId,fields.title,company,fields.location,fields.workMode,fields.employmentType,
       fields.salary,fields.description,fields.responseDate,fields.requiredSkills,fields.publiclyListed,fields.screeningQuestions,
       fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null,
-      fields.applicationDeadline !== undefined,fields.applicationDeadline || null,fields.interviewStages ?? null]);
-    if (!result.rowCount) throw new NotFoundException('This job is unavailable for editing.');
-    return { ok: true };
+      fields.applicationDeadline !== undefined,fields.applicationDeadline || null,fields.interviewStages ?? null,companyId,requiresReview]);
+      return { ok: true, publicationStatus: requiresReview ? 'pending' : 'published' };
+    });
   }
 
   @Patch('profile/hiring-discoverability')

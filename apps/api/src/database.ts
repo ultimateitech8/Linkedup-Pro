@@ -7,6 +7,8 @@ import { getMigrations } from 'better-auth/db/migration';
 import { twoFactor } from 'better-auth/plugins';
 import pg from 'pg';
 import { createAccountMailer } from './email.js';
+import { learningSchema } from './learning-schema.js';
+import { adminOperationsSchema } from './admin-operations-schema.js';
 
 config({ path: fileURLToPath(new URL('../../../.env', import.meta.url)), quiet: true });
 
@@ -22,8 +24,11 @@ if (production && process.env.DEMO_MODE === 'true') {
 export const demoMode = !production && process.env.DEMO_MODE !== 'false';
 export const demoEmail = 'alex@example.test';
 export const demoPassword = 'local-demo-linkup-2026';
+export const demoAdminEmail = 'admin@example.test';
+export const demoAdminPassword = 'local-admin-linkup-2026';
 export const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
 export const appOrigin = new URL(appUrl).origin;
+export const adminDemoMode = demoMode && ['localhost','127.0.0.1','[::1]'].includes(new URL(appOrigin).hostname);
 function socialCredentials(id?: string, secret?: string) {
   const clientId = id?.trim();
   const clientSecret = secret?.trim();
@@ -32,11 +37,12 @@ function socialCredentials(id?: string, secret?: string) {
 const google = socialCredentials(process.env.GOOGLE_CLIENT_ID,process.env.GOOGLE_CLIENT_SECRET);
 const apple = appOrigin.startsWith('https:') ? socialCredentials(process.env.APPLE_CLIENT_ID,process.env.APPLE_CLIENT_SECRET) : undefined;
 export const loginProviders = [...(google ? ['google'] as const : []),...(apple ? ['apple'] as const : [])];
-const demoAccounts = new Set([demoEmail, 'maya@example.test', 'jordan@example.test', 'priya@example.test', 'daniel@example.test']);
+const demoAccounts = new Set([demoEmail, demoAdminEmail, 'maya@example.test', 'jordan@example.test', 'priya@example.test', 'daniel@example.test']);
 const emailList = (value?: string) => new Set(value?.split(',').map((email) => email.trim().toLowerCase()).filter(Boolean));
 const invited = emailList(process.env.BETA_INVITE_EMAILS);
 const moderators = emailList(process.env.MODERATOR_EMAILS);
 const platformAdmins = emailList(process.env.PLATFORM_ADMIN_EMAILS);
+export const configuredStaffEmails = [...new Set([...moderators,...platformAdmins,...(adminDemoMode ? [demoAdminEmail] : [])])];
 const instructors = emailList(process.env.LEARNING_INSTRUCTOR_EMAILS);
 export const sendAccountLink = createAccountMailer(production);
 export const emailEnabled = Boolean(sendAccountLink);
@@ -46,6 +52,7 @@ if (inviteOnly && !emailEnabled) throw new Error('Configure SMTP to verify each 
 if (inviteOnly && !invited.size) throw new Error('Set BETA_INVITE_EMAILS for the invite-only beta.');
 
 export function registrationAddressError(email: string, allowDemo = demoMode) {
+  if (email===demoAdminEmail && !adminDemoMode) return 'This email address is unavailable.';
   if (demoAccounts.has(email)) return allowDemo ? undefined : 'This email address is unavailable.';
   if (inviteOnly && !invited.has(email)) {
     return 'This beta is invite-only. Use the email address that was invited.';
@@ -57,23 +64,47 @@ export function registrationProof(key: unknown) {
 }
 
 export function canUseAccount(user: { email: string; emailVerified: boolean }) {
+  if (user.email===demoAdminEmail) return user.emailVerified && isDemoAdmin(user);
   return (demoMode || !demoAccounts.has(user.email)) && (!emailEnabled || user.emailVerified);
 }
 
-export function isModerator(user: { email: string; emailVerified: boolean }) {
-  return isPlatformAdmin(user) || (user.emailVerified && moderators.has(user.email.toLowerCase()));
+export function isDemoAdmin(user: { email:string }) {
+  return adminDemoMode && user.email===demoAdminEmail;
 }
 
 export function isPlatformAdmin(user: { email: string; emailVerified: boolean }) {
-  return (demoMode && user.email === 'maya@example.test') || (user.emailVerified && platformAdmins.has(user.email.toLowerCase()));
+  if (user.email===demoAdminEmail) return isDemoAdmin(user);
+  return user.emailVerified && platformAdmins.has(user.email.toLowerCase());
+}
+
+export const managedStaffRoles = ['operations','moderator','finance'] as const;
+export type ManagedStaffRole = typeof managedStaffRoles[number];
+export type PlatformStaffRole = 'owner' | ManagedStaffRole;
+export type StaffAccount = { email:string; emailVerified:boolean; platformStaffAccess?:string | null };
+
+export function staffRole(user:StaffAccount):PlatformStaffRole | null {
+  if (isPlatformAdmin(user)) return 'owner';
+  if (!user.emailVerified) return null;
+  const access = user.platformStaffAccess;
+  if (access==='operations' || access==='moderator' || access==='finance') return access;
+  return access==null && moderators.has(user.email.toLowerCase()) ? 'moderator' : null;
+}
+
+export function isModerator(user:StaffAccount) {
+  const role = staffRole(user);
+  return role==='owner' || role==='operations' || role==='moderator';
 }
 
 export async function isAccountSuspended(id: string) {
   return Boolean((await db.query('SELECT 1 FROM platform_suspensions WHERE member_id=$1', [id])).rowCount);
 }
 
-export function isLearningInstructor(user: { email: string; emailVerified: boolean }) {
-  return (demoMode && user.email === 'maya@example.test') || (user.emailVerified && instructors.has(user.email.toLowerCase()));
+export type LearningInstructorAccount = { email: string; emailVerified: boolean; learningInstructorAccess?: boolean | null };
+
+export function isLearningInstructor(user: LearningInstructorAccount) {
+  const demoInstructor = demoMode && user.email === 'maya@example.test';
+  return (user.emailVerified || demoInstructor) &&
+    (user.learningInstructorAccess ?? (demoInstructor || instructors.has(user.email.toLowerCase())));
 }
 
 export const db = new pg.Pool({
@@ -88,7 +119,9 @@ export const auth = betterAuth({
   account: { encryptOAuthTokens: true, accountLinking: { disableImplicitLinking: true, allowDifferentEmails: false } },
   user: { additionalFields: {
     onboardingStatus: { type: 'string', defaultValue: 'complete', input: false, returned: false },
-    registrationProof: { type: 'string', required: false, unique: true, input: false, returned: false }
+    registrationProof: { type: 'string', required: false, unique: true, input: false, returned: false },
+    learningInstructorAccess: { type: 'boolean', required: false, input: false },
+    platformStaffAccess: { type: 'string', required: false, input: false }
   } },
   session: { additionalFields: {
     staffFactorVerified: { type: 'boolean', defaultValue: false, input: false }
@@ -98,7 +131,7 @@ export const auth = betterAuth({
       if (context.path === '/two-factor/disable' || context.path === '/two-factor/enable' ||
         context.path === '/two-factor/get-totp-uri' || context.path === '/two-factor/generate-backup-codes') {
         const session = await getSessionFromCtx(context, { disableCookieCache: true });
-        if (session && isModerator(session.user)) {
+        if (session && staffRole(session.user)) {
           if (context.path === '/two-factor/disable') {
             throw new APIError('FORBIDDEN', { message: 'Two-step verification is required for staff accounts.' });
           }
@@ -109,7 +142,9 @@ export const auth = betterAuth({
       }
       if (context.path !== '/sign-up/email' && context.path !== '/sign-in/email') return;
       const email = typeof context.body?.email === 'string' ? context.body.email.trim().toLowerCase() : '';
-      if (!demoMode && demoAccounts.has(email)) throw new APIError('FORBIDDEN', { message: 'This email address is unavailable.' });
+      if ((!demoMode && demoAccounts.has(email)) || (!adminDemoMode && email===demoAdminEmail)) {
+        throw new APIError('FORBIDDEN', { message: 'This email address is unavailable.' });
+      }
       const unavailable = context.path === '/sign-up/email' ? registrationAddressError(email) : undefined;
       if (unavailable) throw new APIError('FORBIDDEN', { message: unavailable });
     })
@@ -125,8 +160,8 @@ export const auth = betterAuth({
       create: { before: async (session, context) => {
         if (await isAccountSuspended(session.userId)) throw new APIError('FORBIDDEN', { message: 'This account is suspended.' });
         if (loginProviders.length && (context?.path.startsWith('/callback') || context?.path==='/sign-in/social')) {
-          const { rows: [account] } = await db.query(`SELECT email,"emailVerified","twoFactorEnabled" FROM "user" WHERE id=$1`, [session.userId]);
-          if (account && (account.twoFactorEnabled || isModerator(account))) {
+          const { rows: [account] } = await db.query(`SELECT email,"emailVerified","twoFactorEnabled","platformStaffAccess" FROM "user" WHERE id=$1`, [session.userId]);
+          if (account && (account.twoFactorEnabled || staffRole(account))) {
             throw new APIError('FORBIDDEN', { message: 'Sign in with your Linkedup Pro password to use this account.' });
           }
         }
@@ -228,6 +263,8 @@ export async function migrate() {
         verified_at timestamptz,
         is_public boolean NOT NULL DEFAULT true
       );
+      ALTER TABLE projects ADD COLUMN IF NOT EXISTS cover bytea;
+      ALTER TABLE projects ADD COLUMN IF NOT EXISTS cover_type text;
       CREATE TABLE IF NOT EXISTS jobs (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         owner_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
@@ -631,6 +668,7 @@ export async function migrate() {
         PRIMARY KEY(path_id,position),
         UNIQUE(path_id,course_id)
       );
+      ${learningSchema}
       CREATE TABLE IF NOT EXISTS service_providers (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         owner_id text NOT NULL UNIQUE REFERENCES "user"(id) ON DELETE CASCADE,
@@ -1417,6 +1455,28 @@ export async function migrate() {
         reason text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
       );
+      CREATE TABLE IF NOT EXISTS platform_staff_invitations (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        member_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        invited_by text REFERENCES "user"(id) ON DELETE SET NULL,
+        role text NOT NULL CHECK (role IN ('operations','moderator','finance')),
+        token_hash text NOT NULL UNIQUE,
+        expires_at timestamptz NOT NULL,
+        accepted_at timestamptz,
+        revoked_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS platform_staff_invitation_pending
+        ON platform_staff_invitations(member_id) WHERE accepted_at IS NULL AND revoked_at IS NULL;
+      CREATE TABLE IF NOT EXISTS platform_announcements (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        author_id text REFERENCES "user"(id) ON DELETE SET NULL,
+        title text NOT NULL,
+        body text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        published_at timestamptz,
+        archived_at timestamptz
+      );
       CREATE TABLE IF NOT EXISTS connected_integrations (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         owner_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
@@ -1564,6 +1624,7 @@ export async function migrate() {
         created_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE INDEX IF NOT EXISTS company_messages_thread ON company_messages(thread_id,id DESC);
+      ${adminOperationsSchema}
     `);
   } finally {
     try {

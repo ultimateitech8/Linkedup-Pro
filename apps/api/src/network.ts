@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { db, emailEnabled } from './database.js';
+import { db, demoAdminEmail, emailEnabled } from './database.js';
 import { openJob } from './jobs-query.js';
 import { canReadPost, visiblePosts } from './posts.js';
 
@@ -16,6 +16,7 @@ export const peopleQuery = z.object({
 
 export function eligibleMember(alias: string) {
   return `(${alias}."emailVerified" OR NOT ${emailEnabled})
+    AND ${alias}.email <> '${demoAdminEmail}'
     AND NOT EXISTS(SELECT 1 FROM platform_suspensions suspended WHERE suspended.member_id=${alias}.id)`;
 }
 
@@ -171,13 +172,15 @@ export async function networkUpdates(viewer: string, offset: number) {
   return pageOf(rows,offset);
 }
 
-export async function mutualContacts(viewer: string, target: string) {
+export const mutualPageSize = 20;
+
+export async function mutualContacts(viewer: string, target: string, offset = 0) {
   if (viewer === target) return [];
-  const { rows } = await db.query(`WITH peers AS (${connections})
-    SELECT u.id,u.name,u.image FROM peers JOIN "user" u ON u.id=peers.id
+  const { rows } = await db.query<{ id: string; name: string; image: string | null; total: number }>(`WITH peers AS (${connections})
+    SELECT u.id,u.name,u.image,count(*) OVER ()::int AS total FROM peers JOIN "user" u ON u.id=peers.id
     WHERE ${eligibleMember('u')} AND ${acceptedPair('u.id','$2')}
       AND EXISTS(SELECT 1 FROM "user" target WHERE target.id=$2 AND ${eligibleMember('target')})
-    ORDER BY lower(u.name),u.id LIMIT 20`,[viewer,target]);
+    ORDER BY lower(u.name),u.id LIMIT ${mutualPageSize} OFFSET $3`,[viewer,target,offset]);
   return rows;
 }
 

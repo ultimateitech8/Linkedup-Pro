@@ -21,7 +21,7 @@ const titles = { profile: 'Edit profile', project: 'Add a project', newJob: 'Pos
 const forms = {
   profile: { path: 'profile', method: 'PATCH', done: 'Profile updated', submit: 'Save profile' },
   project: { path: 'projects', method: 'POST', done: 'Project added', submit: 'Add project' },
-  newJob: { path: 'jobs', method: 'POST', done: 'Job published', submit: 'Publish job' }
+  newJob: { path: 'jobs', method: 'POST', done: 'Listing submitted', submit: 'Submit listing' }
 } as const;
 
 export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMessages, error }: {
@@ -29,7 +29,6 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
   switchDemo: (value: string) => Promise<void>; goMessages: (id: string) => void; error?: string;
 }) {
   const [busy, setBusy] = useState(false);
-  const [following, setFollowing] = useState(modal.kind === 'person' && Boolean(modal.network?.following));
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectError, setProjectError] = useState(false);
   const [loadedJob, setLoadedJob] = useState<Job | null>(null);
@@ -88,7 +87,20 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
     const form = new FormData(event.currentTarget);
     const fields: Record<string, unknown> = Object.fromEntries(form);
     if (modal.kind === 'profile') fields.skills = splitSkills(form.get('skills'));
-    if (modal.kind === 'project') fields.isPublic = fields.visibility === 'public';
+    if (modal.kind === 'project') {
+      const isPublic = fields.visibility === 'public';
+      const cover = form.get('image');
+      let payload: object = { ...fields, isPublic, image: undefined };
+      if (cover instanceof File && cover.size) {
+        form.delete('visibility');
+        form.set('isPublic',String(isPublic));
+        payload = form;
+      }
+      const entry = forms.project;
+      if (await action(entry.path, payload, entry.done, entry.method)) close();
+      setBusy(false);
+      return;
+    }
     if (modal.kind === 'newJob' || modal.kind === 'editJob') {
       fields.screeningQuestions = form.getAll('screeningQuestion');
       fields.interviewStages = String(form.get('interviewStages') ?? '').split(/\r?\n/).map((stage) => stage.trim()).filter(Boolean);
@@ -123,28 +135,14 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
   if (modal.kind === 'person' && person) return <Dialog title={titles.person} close={close} error={error}>
     <div className="member-summary"><Avatar person={person} size={65} /><div><h3>{person.name}</h3><p>{person.headline}</p>
       {person.location && <small><MapPin size={15} /> {person.location}</small>}</div></div>
-    {modal.network && modal.network.suggestionReasons.length > 0 && <ul className="network-reasons" aria-label="Why suggested">
-      {modal.network.suggestionReasons.map((reason) => <li key={reason}>{reason}</li>)}
-    </ul>}
     {person.about && <p className="body-copy">{person.about}</p>}
     <div className="button-row"><PersonAction person={person} action={async (...args) => {
-      const submit = person.connection === 'none' ? modal.network?.requestConnection ?? action : action;
-      const ok = await submit(...args);
+      const ok = await action(...args);
       if (ok && !dashboardPerson) refreshMember();
       return ok;
     }} />
       <button className="button primary" onClick={() => goMessages(person.id)}><MessageCircle size={17} /> {person.connection === 'connected' ? 'Message' : 'InMail'}</button>
-      {modal.network && <button className="button secondary" type="button" disabled={busy} onClick={async () => {
-        const follow = modal.network?.follow;
-        if (!follow) return;
-        setBusy(true);
-        try { if (await follow(!following)) setFollowing(!following); }
-        finally { setBusy(false); }
-      }}>{following ? 'Unfollow' : 'Follow'}</button>}
-      {modal.network?.requestIntro && person.connection === 'none' && <button className="button secondary" type="button" onClick={() => {
-        close();
-        modal.network?.requestIntro?.();
-      }}>Request intro</button>}
+      <a className="button secondary" href={`/members/${encodeURIComponent(person.id)}`}>View full profile</a>
     </div>
     <ProfileRecords key={person.id} id={person.id} viewer={me.id} action={action} connected={person.connection === 'connected'} close={close} />
     {projectError && <p className="muted">Projects couldn’t be loaded.</p>}
@@ -157,7 +155,7 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
     {!jobError && <p className="muted" role="status">Loading job…</p>}
   </Dialog>;
   if (job && (!job.canManage || job.closed)) return <Dialog title={titles.editJob} close={close} error="This listing is unavailable for editing.">{null}</Dialog>;
-  const label = modal.kind === 'editJob' ? 'Save listing' : modal.kind === 'report' ? 'Submit report' :
+  const label = modal.kind === 'editJob' ? (job?.publicationStatus==='changes_requested' ? 'Save and resubmit' : 'Save listing') : modal.kind === 'report' ? 'Submit report' :
     modal.kind in forms ? forms[modal.kind as keyof typeof forms].submit : '';
   return <Dialog title={titles[modal.kind]} close={close} error={error} initialFocus={profileField ? profileFocus : undefined}>
     <form className="field-form" ref={formRef} onSubmit={submit}>
@@ -179,12 +177,16 @@ export function WorkDialog({ modal, dashboard, action, close, switchDemo, goMess
         <label>Project title<input autoFocus name="title" placeholder="e.g. Field Notes research library" required maxLength={100} /></label>
         <label>Your contribution<textarea name="contribution" placeholder="What did you do, and what was the outcome?" required rows={3} maxLength={2000} /></label>
         <label>Link to your work <small>Optional</small><input type="url" name="url" placeholder="https://…" maxLength={2048} /></label>
+        <label>Project cover <small>Optional · JPG, PNG or WebP up to 5 MB</small>
+          <input type="file" name="image" accept="image/jpeg,image/png,image/webp" /></label>
         <label>Who can confirm your contribution? <small>Optional</small><select name="verifierId">
           <option value="">Choose a connection</option>{dashboard.people.filter((item) => item.connection === 'connected').map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
         </select></label>
         <label>Visibility<select name="visibility"><option value="public">Show on my profile</option><option value="private">Private unless I share it with an employer</option></select></label>
       </>}
       {(modal.kind === 'newJob' || modal.kind === 'editJob') && <>
+        {modal.kind==='newJob' && <p className="muted">Verified company listings normally publish immediately. Other listings enter staff review.</p>}
+        {job?.publicationNote && <p className="body-copy">{job.publicationNote}</p>}
         <JobListingFields listing={modal.kind === 'editJob' ? job : null} company={modal.kind === 'newJob' ? modal.company?.name : undefined} />
         {me.aiAvailable && <InlineAiDraft task="job-description" label="Draft job description with AI" context={() => draftContext([
           ['title','Role'],['workMode','Work arrangement'],['employmentType','Type'],['requiredSkills','Skills'],['description','Responsibilities and notes']

@@ -1,3 +1,4 @@
+import { monitorOperation } from './platform-health.js';
 import { BadRequestException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -241,7 +242,7 @@ export function startScheduledPosts() {
   async function tick() {
     if (running) return;
     running = true;
-    try { await publishDuePosts(); }
+    try { await monitorOperation('Scheduled posts','',publishDuePosts); }
     catch (error) { logger.error('Scheduled posts could not be published.', error instanceof Error ? error.stack : String(error)); }
     finally { running = false; }
   }

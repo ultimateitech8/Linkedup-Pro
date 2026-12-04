@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.268
+Start with a task, not a checklist.
+Open the results filter using the
+
+00:00:04.268 --> 00:00:08.598
+keyboard. Can you tell where focus is,
+change the filter, and get back
+
+00:00:08.598 --> 00:00:09.836
+to the same trigger?
+
+00:00:10.286 --> 00:00:14.493
+A native button already handles Enter
+and Space. When the dialog opens,
+
+00:00:14.493 --> 00:00:18.642
+give it an accessible name and move
+focus to the first useful control.
+
+00:00:19.092 --> 00:00:23.029
+Test closing with Escape and with
+Cancel. In both cases focus should
+
+00:00:23.029 --> 00:00:27.197
+return to the filter button. Write
+down the expected and observed result
+
+00:00:27.197 --> 00:00:28.008
+for each test.

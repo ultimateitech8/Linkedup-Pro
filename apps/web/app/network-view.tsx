@@ -6,10 +6,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { BadgeCheck, BellRing, BookOpen, Building2, CalendarDays, Handshake, Mail, MapPin, MessageCircle,
   PartyPopper, Search, SlidersHorizontal, UserRoundPlus, UsersRound, X } from 'lucide-react';
 import { useApiMutation, useApiResource } from './api-resource';
-import { Avatar, Dialog, Empty, ProfilePreview } from './components';
+import { Avatar, Dialog, Empty } from './components';
 import { ago, api, type Action, type Person } from './data';
 import { profilePicture } from './profile-records-data';
-import type { NetworkPersonActions } from './views';
 
 const navigation = [
   { id: 'discover', label: 'Discover' }, { id: 'connections', label: 'Connections' },
@@ -123,7 +122,7 @@ function PeopleFilters({ discover, change }: { discover: boolean; change: (filte
 }
 
 function MemberCard({ member, tab, busy, showPerson, message, connect, run, open, changeSuggestion }: {
-  member: Member; tab: Tab; busy: boolean; showPerson: (id: string, network?: NetworkPersonActions) => void; message: (id: string) => void;
+  member: Member; tab: Tab; busy: boolean; showPerson: (id: string) => void; message: (id: string) => void;
   connect: (id: string, action: Relation) => void; run: NetworkAction;
   open: (kind: NetworkModal['kind'], member: Member) => void;
   changeSuggestion: ChangeSuggestion;
@@ -152,22 +151,15 @@ function MemberCard({ member, tab, busy, showPerson, message, connect, run, open
     const coverVariant = member.id.charCodeAt(member.id.length - 1) % 4;
 
     return <article className="card network-suggestion" data-cover={coverVariant}>
-      <ProfilePreview person={member} onFollow={follow} className="network-suggestion-preview">
-        <button type="button" className="network-suggestion-profile" disabled={busy} onClick={() => showPerson(member.id, {
-          following: member.following, follow, requestIntro: canRequestIntro ? () => open('intro',member) : undefined,
-          requestConnection: (path, body, success, method) => run(path,body,success,method,
-            () => changeSuggestion(member.id,null)),
-          suggestionReasons: [mutual, ...shared, collaboration].filter(Boolean)
-        })}>
-          <span className="network-suggestion-cover" aria-hidden="true">
-            {member.hasBanner && <img src={profilePicture(member.id, 'banner')} alt="" loading="lazy"
-              onError={(event) => { event.currentTarget.hidden = true; }} />}
-          </span>
-          <span className="network-suggestion-avatar" aria-hidden="true"><Avatar person={member} size={96} /></span>
-          <strong title={member.name}>{member.name}</strong>
-          <small title={headline}>{headline}</small>
-        </button>
-      </ProfilePreview>
+      <button type="button" className="network-suggestion-profile" disabled={busy} onClick={() => showPerson(member.id)}>
+        <span className="network-suggestion-cover" aria-hidden="true">
+          {member.hasBanner && <img src={profilePicture(member.id, 'banner')} alt="" loading="lazy"
+            onError={(event) => { event.currentTarget.hidden = true; }} />}
+        </span>
+        <span className="network-suggestion-avatar" aria-hidden="true"><Avatar person={member} size={96} /></span>
+        <strong>{member.name}</strong>
+        <small>{headline}</small>
+      </button>
       <button className="icon-btn network-dismiss" type="button" disabled={busy}
         aria-label={`Hide suggestion for ${member.name}`} title="Hide suggestion"
         onClick={() => void run(`network/suggestions/${encodeURIComponent(member.id)}/hide`,{},'Suggestion hidden','POST',
@@ -176,7 +168,7 @@ function MemberCard({ member, tab, busy, showPerson, message, connect, run, open
         {mutual && member.mutualContact
           ? <span aria-hidden="true"><Avatar person={member.mutualContact} size={23} /></span>
           : <context.Icon size={16} aria-hidden="true" />}
-        <span title={context.text}>{context.text}</span>
+        <span>{context.text}</span>
       </p>}
       <button className="button primary network-suggestion-connect" type="button" disabled={busy}
         onClick={() => open('invite',member)}><UserRoundPlus size={17} aria-hidden="true" /> Connect</button>
@@ -184,14 +176,12 @@ function MemberCard({ member, tab, busy, showPerson, message, connect, run, open
   }
 
   return <article className="card network-person">
-    <ProfilePreview person={member} onFollow={follow} className="network-profile-preview">
-      <button type="button" className="network-person-heading" disabled={busy} onClick={() => showPerson(member.id)}>
-        <Avatar person={member} size={46} /><span>
-          <strong>{member.name}</strong>
-          <small>{member.headline || 'Linkedup Pro member'}</small>
-        </span>
-      </button>
-    </ProfilePreview>
+    <button type="button" className="network-person-heading" disabled={busy} onClick={() => showPerson(member.id)}>
+      <Avatar person={member} size={46} /><span>
+        <strong>{member.name}</strong>
+        <small>{member.headline || 'Linkedup Pro member'}</small>
+      </span>
+    </button>
     {member.location && <p className="network-meta"><MapPin size={15} /> {member.location}</p>}
     {invitation && member.relationshipAt && <p className="network-meta">
       {tab === 'received' ? 'Received' : 'Sent'} {ago(member.relationshipAt)}
@@ -229,7 +219,9 @@ function MemberCard({ member, tab, busy, showPerson, message, connect, run, open
   </article>;
 }
 
-function ConnectionDialog({ modal, changed, close }: { modal: NetworkModal; changed: () => void; close: () => void }) {
+export function ConnectionDialog({ modal, changed, close }: {
+  modal: { kind: NetworkModal['kind']; member: Pick<Member,'id' | 'name'> }; changed: () => void; close: () => void;
+}) {
   const { member, kind } = modal;
   const mutation = useApiMutation();
   const { snapshot } = useApiResource<Contact[]>(kind === 'intro' ? `network/people/${encodeURIComponent(member.id)}/mutual` : null);
@@ -391,7 +383,7 @@ function DiscoverLoader({ loading, error, paused, load }: {
 }
 
 export function Network({ action, showPerson, message, revision }: {
-  action: Action; showPerson: (id: string, network?: NetworkPersonActions) => void; message: (id: string) => void; revision?: number;
+  action: Action; showPerson: (id: string) => void; message: (id: string) => void; revision?: number;
 }) {
   const router = useRouter();
   const tab = readTab(useSearchParams().get('tab'));

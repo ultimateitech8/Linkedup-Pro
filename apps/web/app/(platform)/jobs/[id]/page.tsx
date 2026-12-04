@@ -8,7 +8,7 @@ import { CopyPublicLink, MemberJobOptions, PublicJobActions } from '../../../pub
 import { companyAttribution, companyJobQuery, companyPath, jobPageHref, positivePublicId, signInHref, type JobPageSource, type MemberJobDetail, type PublicJobDetail, type SearchParams, type SimilarJob } from '../../../public-data';
 import { ListingFacts, PublicCompanyMark, PublicEmpty, PublicFrame } from '../../../public-directory';
 import { day } from '../../../data';
-import { SkillMatch } from '../../../job-details';
+import { JobLearning } from '../../../job-details';
 import { CompanyHiringHistory, TeamProjectCard } from '../../../company-workspace';
 import { requireWorkspace, workspaceDestination } from '../../../workspace-access';
 
@@ -72,7 +72,10 @@ export default async function JobPage({ params, searchParams }: Props) {
   const from = member && (query.from === 'saved' || query.from === 'applications' || query.from === 'manage') ? query.from : undefined;
   const allJobs = '/jobs';
   const back = from ? `/jobs?tab=${from}` : attribution && companyHref ? `${companyHref}?tab=jobs` : allJobs;
-  const closed = Boolean(memberListing?.closed || job.deadlinePassed);
+  const pending = memberListing?.publicationStatus==='pending';
+  const changes = memberListing?.publicationStatus==='changes_requested';
+  const unpublished = pending || changes;
+  const closed = Boolean(memberListing?.closed || job.deadlinePassed || unpublished);
   const showSkillMatch = member && !job.canManage && !memberListing?.hiddenByModeration && job.requiredSkills.length > 0;
   const showTimeline = !memberListing?.hiddenByModeration && Boolean(job.responseDate || job.applicationDeadline || job.interviewStages?.length);
   const intent = query.intent === 'apply' || query.intent === 'save' ? query.intent : undefined;
@@ -96,10 +99,11 @@ export default async function JobPage({ params, searchParams }: Props) {
         <ListingFacts job={job} />
         <div className="job-hero-pay"><strong className="guest-salary">{job.salary}</strong>
           {job.experienceLevel && <span className="muted">{job.experienceLevel}</span>}
-          {closed && <span className="status">{memberListing?.hiddenByModeration ? 'Hidden by moderation' : 'Applications closed'}</span>}
+          {closed && <span className="status">{memberListing?.hiddenByModeration ? 'Hidden by moderation' : pending ? 'In publication review' : changes ? 'Changes requested' : 'Applications closed'}</span>}
           {job.listingUpdatedAt && <span className="muted">Listing updated {day(job.listingUpdatedAt)}</span>}
         </div>
-        {member ? <PublicJobActions key={job.id} id={job.id} saved={job.saved} applied={job.applied} canManage={job.canManage} closed={closed} intent={intent}
+        {memberListing?.publicationNote && <p className="body-copy">{memberListing.publicationNote}</p>}
+        {unpublished ? null : member ? <PublicJobActions key={job.id} id={job.id} saved={job.saved} applied={job.applied} canManage={job.canManage} closed={closed} intent={intent}
           applyUrl={job.applyUrl} questions={job.screeningQuestions} attribution={attribution} /> :
           <div className="guest-actions">
             {!closed && (job.applyUrl ? <a className="button primary" href={job.applyUrl} target="_blank" rel="noreferrer">Apply on employer website</a> :
@@ -113,10 +117,9 @@ export default async function JobPage({ params, searchParams }: Props) {
           <h2>About the role</h2><p className="body-copy">{job.description}</p>
           {job.requiredSkills.length > 0 && <div><h2>Required skills</h2>
             <div className="guest-tags">{job.requiredSkills.map((skill) => <span key={skill}>{skill}</span>)}</div></div>}
-          {member && (!closed || (job.canManage && !memberListing?.closed)) && <MemberJobOptions key={job.id} id={job.id} companyId={job.companyId} canManage={job.canManage} />}
+          {member && (!closed || (job.canManage && !memberListing?.closed)) && <MemberJobOptions key={job.id} id={job.id} companyId={job.companyId} canManage={job.canManage} shareable={!unpublished} />}
         </section>
-        {(showSkillMatch || showTimeline || job.companyResponse) && <aside className="job-detail-aside">
-          {showSkillMatch && <SkillMatch jobId={job.id} />}
+        {(showTimeline || job.companyResponse) && <aside className="job-detail-aside">
           {showTimeline && <section className="guest-card guest-detail-body guest-details-aside">
             <h2><CalendarDays aria-hidden="true" size={19} /> Hiring timeline</h2>
             {job.applicationDeadline && <p><strong>Application deadline</strong> {day(job.applicationDeadline)} · End of day UTC</p>}
@@ -132,6 +135,7 @@ export default async function JobPage({ params, searchParams }: Props) {
         <h2 id="job-team-projects">Verified work from this team</h2>
         <div className="company-life-grid">{job.teamProjects.map((project) => <TeamProjectCard key={project.id} project={project} showJob={false} />)}</div>
       </section>}
+      {showSkillMatch && <JobLearning id={job.id} />}
       {!memberListing?.hiddenByModeration && <SimilarJobs jobs={job.similarJobs} from={from} member={member} back={allJobs} />}
     </div>
   </PublicFrame>;

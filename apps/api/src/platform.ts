@@ -9,10 +9,13 @@ import { currentUser, MemberUploadGuard, positiveId, read, requireUser } from '.
 import { aiConfigured } from './ai-provider.js';
 import { companyJobSource, recordCompanyJobVisit } from './analytics-events.js';
 import { companyCapability, managesJob } from './company-access.js';
+import { verifiedCompany } from './company-verification.js';
 import { companyJobProjects, companyResponseHistory } from './company-workspace.js';
-import { appOrigin, auth, db, demoEmail, demoMode, demoPassword, emailEnabled, inviteOnly, isLearningInstructor, isModerator, isPlatformAdmin, loginProviders } from './database.js';
+import { adminDemoMode, appOrigin, auth, db, demoAdminEmail, demoAdminPassword, demoEmail, demoMode, demoPassword,
+  emailEnabled, inviteOnly, isLearningInstructor, isModerator, isPlatformAdmin, loginProviders, staffRole } from './database.js';
 import { jobFields, jobVisibility, openJob, publishedJob, similarJobs } from './jobs-query.js';
 import { listedSkills } from './job-skills.js';
+import { reviewedSkills } from './learning-projects.js';
 import { applicationAnswers, applicationStages, jobListingInput, matchingJobAlerts, moveApplication } from './hiring.js';
 import { inboxFile } from './inbox.js';
 import { loadModeration, reportPost, reviewPost } from './moderation.js';
@@ -20,6 +23,7 @@ import { eligibleMember, paired } from './network.js';
 import { platformStaff } from './platform-admin.js';
 import { listDashboardPosts, postAccess } from './posts.js';
 import { publicProfileSections } from './profile-details.js';
+import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
 import { notifyMember } from './realtime.js';
 import { resumeDisposition, resumeMaxBytes, type ResumeUpload, validateResume } from './resume.js';
 
@@ -45,9 +49,12 @@ export class PlatformController {
     if (!demoMode) throw new NotFoundException();
     const origin = request.get('origin');
     if (origin && origin !== appOrigin) throw new ForbiddenException();
-    const person = read(z.enum(['alex', 'maya', 'jordan']), rawPerson);
+    const person = read(z.enum(['alex', 'maya', 'jordan', 'admin']), rawPerson);
+    if (person==='admin' && !adminDemoMode) throw new NotFoundException();
+    const credentials = person==='admin' ? { email:demoAdminEmail,password:demoAdminPassword } :
+      { email:person==='alex' ? demoEmail : `${person}@example.test`,password:demoPassword };
     const upstream = await auth.api.signInEmail({
-      body: { email: person === 'alex' ? demoEmail : `${person}@example.test`, password: demoPassword },
+      body: credentials,
       asResponse: true
     });
     for (const cookie of upstream.headers.getSetCookie()) response.append('Set-Cookie', cookie);
@@ -85,8 +92,12 @@ export class PlatformController {
       ),
       db.query(
         `SELECT pr.id,pr.title,pr.contribution,pr.url,pr.verified_at AS "verifiedAt",pr.is_public AS "isPublic",
-          pr.verifier_id AS "verifierId",v.name AS verifier
-         FROM projects pr LEFT JOIN "user" v ON v.id=pr.verifier_id WHERE pr.owner_id=$1 ORDER BY pr.id DESC`, [user.id]
+          pr.verifier_id AS "verifierId",v.name AS verifier,pr.cover IS NOT NULL AS "hasCover",
+          lc.id AS "learningCourseId",lr.name AS "learningReviewer",${reviewedSkills('lc')} AS "learningSkills"
+         FROM projects pr LEFT JOIN "user" v ON v.id=pr.verifier_id
+         LEFT JOIN learning_submissions ls ON ls.project_id=pr.id AND ls.status='approved'
+         LEFT JOIN learning_courses lc ON lc.id=ls.course_id LEFT JOIN "user" lr ON lr.id=ls.reviewed_by
+         WHERE pr.owner_id=$1 ORDER BY pr.id DESC`, [user.id]
       ),
       db.query(
         `SELECT a.id, a.job_id AS "jobId",j.title,
@@ -126,7 +137,7 @@ export class PlatformController {
     return {
       demoMode, emailEnabled, inviteOnly, loginProviders,
       me: { ...profile.rows[0], email: user.email, aiAvailable: aiConfigured, isModerator: isModerator(user),
-        isLearningInstructor: isLearningInstructor(user), isPlatformAdmin: isPlatformAdmin(user), twoFactorEnabled: user.twoFactorEnabled ?? false },
+        isLearningInstructor: isLearningInstructor(user), isPlatformAdmin: isPlatformAdmin(user), isPlatformStaff: Boolean(staffRole(user)), twoFactorEnabled: user.twoFactorEnabled ?? false },
       posts: posts.rows, people: people.rows, jobs: jobs.rows, projects: projects.rows,
       applications: applications.rows, notifications: notifications.rows, messages: messages.rows,
       pendingProjects: pendingProjects.rows, hiring: hiring.rows
@@ -254,11 +265,12 @@ export class PlatformController {
   async memberProfile(@Req() request: Request, @Param('id') id: string) {
     const user = await requireUser(request);
     const { rows: [profile] } = await db.query(`SELECT ${publicPerson},COALESCE(p.about,'') AS about,COALESCE(p.skills,'{}') AS skills,
+      COALESCE(p.open_to_collaborate,false) AS "openToCollaborate",
       EXISTS(SELECT 1 FROM member_followers follower WHERE follower.follower_id=$1 AND follower.followed_id=u.id) AS following,
       CASE WHEN c.accepted THEN 'connected' WHEN c.sender=$1 THEN 'sent' WHEN c.recipient=$1 AND c.ignored_at IS NULL THEN 'received' ELSE 'none' END AS connection
       FROM "user" u LEFT JOIN profiles p ON p.user_id=u.id
       LEFT JOIN connections c ON (c.sender=$1 AND c.recipient=u.id) OR (c.sender=u.id AND c.recipient=$1)
-      WHERE u.id=$2 AND ($3 OR u."emailVerified")`, [user.id, read(personId, id), !emailEnabled]);
+      WHERE u.id=$2 AND ${eligibleMember('u')}`, [user.id, read(personId, id)]);
     if (!profile) throw new NotFoundException('This profile is unavailable.');
     return profile;
   }
@@ -267,9 +279,14 @@ export class PlatformController {
   async memberProjects(@Req() request: Request, @Param('id') id: string) {
     await requireUser(request);
     return (await db.query(
-      `SELECT pr.id,pr.title,pr.contribution,pr.url,pr.verified_at AS "verifiedAt",v.name AS verifier
-       FROM projects pr LEFT JOIN "user" v ON v.id=pr.verifier_id
-       WHERE pr.owner_id=$1 AND pr.is_public ORDER BY pr.id DESC LIMIT 50`, [id]
+      `SELECT pr.id,pr.title,pr.contribution,pr.url,pr.is_public AS "isPublic",pr.verified_at AS "verifiedAt",
+         CASE WHEN pr.verified_at IS NOT NULL THEN v.name END AS verifier,pr.cover IS NOT NULL AS "hasCover",
+         lc.id AS "learningCourseId",lr.name AS "learningReviewer",${reviewedSkills('lc')} AS "learningSkills"
+       FROM projects pr JOIN "user" u ON u.id=pr.owner_id LEFT JOIN "user" v ON v.id=pr.verifier_id
+       LEFT JOIN learning_submissions ls ON ls.project_id=pr.id AND ls.status='approved'
+       LEFT JOIN learning_courses lc ON lc.id=ls.course_id LEFT JOIN "user" lr ON lr.id=ls.reviewed_by
+       WHERE pr.owner_id=$1 AND pr.is_public AND ${eligibleMember('u')}
+       ORDER BY (pr.verified_at IS NOT NULL OR ls.id IS NOT NULL) DESC,pr.id DESC LIMIT 50`, [read(personId,id)]
     )).rows;
   }
 
@@ -437,10 +454,13 @@ export class PlatformController {
   }
 
   @Post('projects')
-  async project(@Req() request: Request, @Body() body: unknown) {
+  @UseGuards(MemberUploadGuard)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: coverMaxBytes + 1, files: 1, fields: 5, parts: 7 } }))
+  async project(@Req() request: Request, @Body() body: unknown, @UploadedFile() file?: CoverUpload) {
     const user = await requireUser(request);
     const fields = read(z.object({ title: text(100), contribution: text(2000), url: optionalUrl,
-      verifierId: optionalText(128), isPublic: z.boolean() }), body);
+      verifierId: optionalText(128), isPublic: z.union([z.boolean(), z.enum(['true','false']).transform((value) => value === 'true')]) }), body);
+    const cover = validateCover(file);
     if (fields.verifierId === user.id) throw new BadRequestException('Choose someone else to verify your contribution.');
     if (fields.verifierId && !(await db.query(
       'SELECT 1 FROM connections WHERE accepted AND ((sender=$1 AND recipient=$2) OR (sender=$2 AND recipient=$1))',
@@ -448,12 +468,47 @@ export class PlatformController {
     )).rowCount) throw new BadRequestException('Choose one of your connections.');
     await db.query(
       `WITH created AS (
-        INSERT INTO projects(owner_id,title,contribution,url,verifier_id,is_public) VALUES ($1,$2,$3,$4,$5,$6) RETURNING verifier_id
+        INSERT INTO projects(owner_id,title,contribution,url,verifier_id,is_public,cover,cover_type)
+        VALUES ($1,$2,$3,$4,$5,$6,$8,$9) RETURNING verifier_id
       ) INSERT INTO notifications(user_id,message,category) SELECT verifier_id,$7,'Profile' FROM created WHERE verifier_id IS NOT NULL`,
       [user.id, fields.title, fields.contribution, fields.url || null, fields.verifierId || null,
-        fields.isPublic, `${user.name} asked you to verify a project contribution.`]
+        fields.isPublic, `${user.name} asked you to verify a project contribution.`,cover?.content ?? null,cover?.mime ?? null]
     );
     return { ok: true };
+  }
+
+  @Get('projects/:id/cover')
+  async projectCover(@Req() request: Request, @Param('id') id: string, @Res({ passthrough: true }) response: Response) {
+    const user = await requireUser(request);
+    const { rows: [cover] } = await db.query<{ content: Buffer; mime: string }>(`SELECT pr.cover AS content,pr.cover_type AS mime
+      FROM projects pr JOIN "user" u ON u.id=pr.owner_id WHERE pr.id=$1 AND pr.cover IS NOT NULL
+      AND (pr.owner_id=$2 OR (pr.is_public AND ${eligibleMember('u')}))`, [read(positiveId,id),user.id]);
+    if (!cover) throw new NotFoundException('This project cover is unavailable.');
+    response.setHeader('X-Content-Type-Options','nosniff');
+    response.setHeader('Cache-Control','private, no-store');
+    return new StreamableFile(cover.content,{ type: cover.mime });
+  }
+
+  @Patch('projects/:id/cover')
+  @UseGuards(MemberUploadGuard)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: coverMaxBytes + 1, files: 1, fields: 0, parts: 2 } }))
+  async changeProjectCover(@Req() request: Request, @Param('id') id: string, @UploadedFile() file?: CoverUpload) {
+    const user = await requireUser(request);
+    const cover = validateCover(file);
+    if (!cover) throw new BadRequestException('Choose a cover image.');
+    await this.updateProjectCover(user.id,read(positiveId,id),cover.content,cover.mime);
+    return { ok: true };
+  }
+
+  @Delete('projects/:id/cover')
+  async removeProjectCover(@Req() request: Request, @Param('id') id: string) {
+    await this.updateProjectCover((await requireUser(request)).id,read(positiveId,id),null,null);
+    return { ok: true };
+  }
+
+  private async updateProjectCover(owner: string, id: number, cover: Buffer | null, mime: string | null) {
+    const result = await db.query('UPDATE projects SET cover=$3,cover_type=$4 WHERE id=$1 AND owner_id=$2',[id,owner,cover,mime]);
+    if (!result.rowCount) throw new NotFoundException('This project is unavailable.');
   }
 
   @Post('projects/:id/verify')
@@ -473,16 +528,23 @@ export class PlatformController {
   async job(@Req() request: Request, @Body() body: unknown) {
     const user = await requireUser(request);
     const fields = read(jobListingInput.refine((item) => Boolean(item.companyId || item.company), 'Enter a company name.'), body);
-    const result = await db.query<{ id: number; recipients: string[] }>(
-      `WITH published AS (
+    const result = await db.query<{ id: number; publicationStatus: string; recipients: string[] }>(
+      `WITH employer AS (
+        SELECT c.id,c.name,${verifiedCompany} AS verified FROM professional_companies c
+        WHERE c.id=$10 AND ${companyCapability('$10','$1','hiring')}
+      ), published AS (
         INSERT INTO jobs(owner_id,title,company,location,work_mode,employment_type,salary,description,response_date,company_id,
-          required_skills,publicly_listed,screening_questions,apply_url,experience_level,salary_min,salary_currency,application_deadline,interview_stages)
-        SELECT $1,$2,COALESCE(company.name,$3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19
-        FROM (VALUES (1)) AS job_row(value) LEFT JOIN professional_companies company ON company.id=$10
-        WHERE $10 IS NULL OR ${companyCapability('$10','$1','hiring')} RETURNING *
+          required_skills,publicly_listed,screening_questions,apply_url,experience_level,salary_min,salary_currency,application_deadline,interview_stages,
+          publication_status,publication_note,review_requested_at)
+        SELECT $1,$2,COALESCE(employer.name,$3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,
+          CASE WHEN employer.verified IS TRUE THEN 'published' ELSE 'pending' END,
+          CASE WHEN employer.verified IS NOT TRUE THEN 'A staff member will review this listing before it goes live.' END,
+          CASE WHEN employer.verified IS NOT TRUE THEN now() END
+        FROM (VALUES (1)) AS job_row(value) LEFT JOIN employer ON true
+        WHERE $10 IS NULL OR employer.id IS NOT NULL RETURNING *
       ), notices AS (
         INSERT INTO notifications(user_id,message,category,job_id) ${matchingJobAlerts} RETURNING user_id
-      ) SELECT id,ARRAY(SELECT DISTINCT user_id FROM notices) AS recipients FROM published`,
+      ) SELECT id,publication_status AS "publicationStatus",ARRAY(SELECT DISTINCT user_id FROM notices) AS recipients FROM published`,
       [user.id,fields.title,fields.company,fields.location,fields.workMode,fields.employmentType,fields.salary,
         fields.description,fields.responseDate,fields.companyId ?? null,fields.requiredSkills,fields.publiclyListed,
         fields.screeningQuestions,fields.applyUrl || null,fields.experienceLevel || null,fields.salaryMin,fields.salaryCurrency || null,
@@ -490,7 +552,7 @@ export class PlatformController {
     );
     if (!result.rowCount) throw new ForbiddenException('Company hiring access is required to post this job.');
     result.rows[0].recipients.forEach(notifyMember);
-    return { ok: true, id: result.rows[0].id };
+    return { ok: true, id: result.rows[0].id, publicationStatus: result.rows[0].publicationStatus };
   }
 
   @Get('jobs/:id')

@@ -855,11 +855,12 @@ export function Notifications({ dashboard, action, go }: { dashboard: Dashboard;
       return void router.push(`/companies/${notice.companyId}${tab}`);
     }
     if (notice.serviceRequestId) return void (router.push(serviceRequestHref(notice.serviceRequestId)));
+    if (notice.category === 'Support') return void router.push('/settings#support');
     if (notice.category === 'Sales') return void (router.push('/sales?tab=pipeline&view=due'));
     if (notice.category === 'Network' && notice.networkSection) return void (router.push(`/network?tab=${notice.networkSection}`));
     go(notice.category === 'Jobs' ? 'jobs' : notice.category === 'Messages' ? 'messages' : notice.category === 'Campaigns' ? 'advertising' :
       notice.category === 'Network' ? 'network' : notice.category === 'Groups' ? 'groups' :
-      notice.category === 'Events' ? 'events' : notice.category === 'Publications' ? 'publications' :
+      notice.category === 'Events' ? 'events' : notice.category === 'Publications' ? 'publications' : notice.category === 'Learning' ? 'learning' :
       notice.category === 'Companies' ? 'companies' : 'profile');
   }
   return <details className="notifications post-menu">

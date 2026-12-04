@@ -122,45 +122,47 @@ export async function reviewCompanyDuplicate(actor: string, key: string) {
 
 export async function reviewCompanyClaim(actor: string, id: number, approve: boolean, reason: string) {
   try {
-    const recipients = await claimTransaction(async (client) => {
-      // Lock the company before its claim, as in the member submission flow.
-      const { rows: [company] } = await client.query<{ id:number; owner_id:string; website:string|null; name:string }>(`
-        SELECT c.id,c.owner_id,c.website,c.name FROM professional_companies c
-        JOIN company_ownership_claims claim ON claim.company_id=c.id WHERE claim.id=$1 FOR UPDATE OF c`, [id]);
-      const { rows: [claim] } = await client.query<{ claimant_id:string; original_owner_id:string; website:string; domain:string; challenge:string }>(`
-        SELECT claimant_id,original_owner_id,website,domain,challenge FROM company_ownership_claims
-        WHERE id=$1 AND status='review' AND proof_at IS NOT NULL FOR UPDATE`, [id]);
-      if (!company || !claim) throw new NotFoundException('This ownership claim is unavailable for review.');
-      if (approve) {
-        if (actor===claim.claimant_id) throw new BadRequestException('Another platform administrator must review your ownership claim.');
-        if (company.owner_id!==claim.original_owner_id || (company.website && domainFor(company.website)!==claim.domain))
-          throw new ConflictException('The owner or official domain changed. Decline this claim so the member can submit a new one.');
-        if ((await client.query('SELECT 1 FROM platform_suspensions WHERE member_id=$1',[claim.claimant_id])).rowCount)
-          throw new ConflictException('This claimant’s account is suspended.');
-        const website = company.website || claim.website;
-        await client.query(`INSERT INTO company_verifications(company_id,website,domain,challenge,expires_at,verified_at)
-          VALUES($1,$2,$3,$4,now(),now()) ON CONFLICT(company_id) DO UPDATE SET
-          website=EXCLUDED.website,domain=EXCLUDED.domain,challenge=EXCLUDED.challenge,expires_at=EXCLUDED.expires_at,verified_at=EXCLUDED.verified_at`,
-          [company.id,website,claim.domain,claim.challenge]);
-        await client.query(`UPDATE professional_companies SET owner_id=$2,website=$3,updated_at=now() WHERE id=$1`,
-          [company.id,claim.claimant_id,website]);
-        await client.query(`INSERT INTO company_members(company_id,user_id,role) VALUES($1,$2,'admin'),($1,$3,'employee')
-          ON CONFLICT(company_id,user_id) DO UPDATE SET role=EXCLUDED.role`, [company.id,claim.claimant_id,company.owner_id]);
-        await client.query('DELETE FROM company_permissions WHERE company_id=$1 AND user_id=ANY($2::text[])',
-          [company.id,[claim.claimant_id,company.owner_id]]);
-      }
-      const decision = approve ? 'approved' : 'declined';
-      await client.query(`UPDATE company_ownership_claims SET status=$2,reviewed_at=now(),decision_note=$3 WHERE id=$1`, [id,decision,reason]);
-      await writePlatformAudit(client,actor,`${decision} ownership claim`,'company',String(company.id),reason);
-      const recipients = approve ? [claim.claimant_id,company.owner_id] : [claim.claimant_id];
-      await client.query(`INSERT INTO notifications(user_id,message,category,company_id)
-        SELECT unnest($1::text[]),$2,'Companies',$3`, [recipients,`The ownership claim for ${company.name} was ${decision}.`,company.id]);
-      return recipients;
-    });
+    const recipients = await claimTransaction((client) => applyCompanyClaim(client,actor,id,approve,reason));
     recipients.forEach(notifyMember);
     return { ok: true };
   } catch (error) {
     if ((error as { code?: string }).code==='23505') throw new ConflictException('This domain is verified by another page. Review the possible duplicate first.');
     throw error;
   }
+}
+
+export async function applyCompanyClaim(client: PoolClient, actor: string, id: number, approve: boolean, reason: string) {
+  // Lock the company before its claim, as in the member submission flow.
+  const { rows: [company] } = await client.query<{ id:number; owner_id:string; website:string|null; name:string }>(`
+    SELECT c.id,c.owner_id,c.website,c.name FROM professional_companies c
+    JOIN company_ownership_claims claim ON claim.company_id=c.id WHERE claim.id=$1 FOR UPDATE OF c`, [id]);
+  const { rows: [claim] } = await client.query<{ claimant_id:string; original_owner_id:string; website:string; domain:string; challenge:string }>(`
+    SELECT claimant_id,original_owner_id,website,domain,challenge FROM company_ownership_claims
+    WHERE id=$1 AND status='review' AND proof_at IS NOT NULL FOR UPDATE`, [id]);
+  if (!company || !claim) throw new NotFoundException('This ownership claim is unavailable for review.');
+  if (approve) {
+    if (actor===claim.claimant_id) throw new BadRequestException('Another platform administrator must review your ownership claim.');
+    if (company.owner_id!==claim.original_owner_id || (company.website && domainFor(company.website)!==claim.domain))
+      throw new ConflictException('The owner or official domain changed. Decline this claim so the member can submit a new one.');
+    if ((await client.query('SELECT 1 FROM platform_suspensions WHERE member_id=$1',[claim.claimant_id])).rowCount)
+      throw new ConflictException('This claimant’s account is suspended.');
+    const website = company.website || claim.website;
+    await client.query(`INSERT INTO company_verifications(company_id,website,domain,challenge,expires_at,verified_at)
+      VALUES($1,$2,$3,$4,now(),now()) ON CONFLICT(company_id) DO UPDATE SET
+      website=EXCLUDED.website,domain=EXCLUDED.domain,challenge=EXCLUDED.challenge,expires_at=EXCLUDED.expires_at,verified_at=EXCLUDED.verified_at`,
+      [company.id,website,claim.domain,claim.challenge]);
+    await client.query(`UPDATE professional_companies SET owner_id=$2,website=$3,updated_at=now() WHERE id=$1`,
+      [company.id,claim.claimant_id,website]);
+    await client.query(`INSERT INTO company_members(company_id,user_id,role) VALUES($1,$2,'admin'),($1,$3,'employee')
+      ON CONFLICT(company_id,user_id) DO UPDATE SET role=EXCLUDED.role`, [company.id,claim.claimant_id,company.owner_id]);
+    await client.query('DELETE FROM company_permissions WHERE company_id=$1 AND user_id=ANY($2::text[])',
+      [company.id,[claim.claimant_id,company.owner_id]]);
+  }
+  const decision = approve ? 'approved' : 'declined';
+  await client.query(`UPDATE company_ownership_claims SET status=$2,reviewed_at=now(),decision_note=$3 WHERE id=$1`, [id,decision,reason]);
+  await writePlatformAudit(client,actor,`${decision} ownership claim`,'company',String(company.id),reason);
+  const recipients = approve ? [claim.claimant_id,company.owner_id] : [claim.claimant_id];
+  await client.query(`INSERT INTO notifications(user_id,message,category,company_id)
+    SELECT unnest($1::text[]),$2,'Companies',$3`, [recipients,`The ownership claim for ${company.name} was ${decision}.`,company.id]);
+  return recipients;
 }

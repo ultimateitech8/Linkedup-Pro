@@ -76,11 +76,11 @@ export function PublicJobActions({ id, saved: initiallySaved, applied: initially
   </>;
 }
 
-export function MemberJobOptions({ id, companyId, canManage }: { id: number; companyId: number | null; canManage: boolean }) {
+export function MemberJobOptions({ id, companyId, canManage, shareable = true }: { id: number; companyId: number | null; canManage: boolean; shareable?:boolean }) {
   const mutation = useApiMutation();
   const [alert, setAlert] = useState(false);
   return <div className="job-listing-actions">
-    <Link className="text-link" href={`/jobs?share=${id}`}>Share to feed</Link>
+    {shareable && <Link className="text-link" href={`/jobs?share=${id}`}>Share to feed</Link>}
     {canManage ? <Link className="text-link" href={`/jobs?tab=manage&edit=${id}`}>Edit listing</Link> : <>
       {companyId && (alert ? <span className="form-status" role="status">Company job alert created.</span> :
         <button type="button" className="text-link" disabled={mutation.busy} onClick={async () => {

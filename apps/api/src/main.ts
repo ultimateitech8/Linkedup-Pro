@@ -32,6 +32,8 @@ import { importLegacyMessages, startInboxReminders } from './inbox.js';
 import { auth, demoMode, migrate } from './database.js';
 import { backfillSubscriptionPlans } from './entitlements.js';
 import { startEventReminders } from './events.js';
+import { installConfiguredLaunchTracks } from './learning-seed.js';
+import { startLearningReminders } from './learning-progress.js';
 import { attachRealtime } from './realtime.js';
 import { startSalesAlerts } from './sales-alerts.js';
 import { startScheduledPosts } from './feed-publishing.js';
@@ -49,6 +51,7 @@ async function main() {
   await migrate();
   await backfillSubscriptionPlans();
   if (demoMode) await seed();
+  else await installConfiguredLaunchTracks();
   await importLegacyMessages();
   const app = await NestFactory.create(PlatformModule, { rawBody: true });
   const express = app.getHttpAdapter().getInstance();
@@ -61,6 +64,7 @@ async function main() {
   attachRealtime(app.getHttpServer());
   await app.listen(Number(process.env.API_PORT ?? 4000), '0.0.0.0');
   startEventReminders();
+  startLearningReminders();
   startInboxReminders();
   startSalesAlerts();
   startScheduledPosts();

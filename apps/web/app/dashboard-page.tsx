@@ -29,7 +29,7 @@ import { serviceProviderHref, type ServiceSearchResult } from './service-data';
 import { jobPageHref, positivePublicId, publicQuery, signInHref } from './public-data';
 import { workspaceHref, workspaceView } from './workspace-routes';
 import { ProfileService, ServicesView } from './services-view';
-import { Home, Jobs, Profile, Saved, SettingsView, type JobsArea, type Modal, type NetworkPersonActions } from './views';
+import { Home, Jobs, Profile, Saved, SettingsView, type JobsArea, type Modal } from './views';
 
 type Snapshot = Dashboard | (AccessOptions & { me: null });
 const mobileMoreViews: View[] = ['companies', 'publications', 'learning', 'services', 'sales', 'advertising', 'analytics', 'ai', 'billing', 'games', 'saved'];
@@ -252,7 +252,7 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
   </main>;
 
   const profile = dashboard.me;
-  const accountLinks = memberLinks.filter((item) => (item.id !== 'moderation' && item.id !== 'admin') || profile.isModerator);
+  const accountLinks = memberLinks.filter((item) => item.id==='admin' ? profile.isPlatformStaff : item.id!=='moderation' || profile.isModerator);
   const personPath = pathname.startsWith('/people/') ? pathname.split('/')[2] : undefined;
   const activeView = personPath && (personPath === profile.id || personPath === profile.publicSlug) ? 'profile' : view === 'member' ? 'network' : view;
   const show = (next: Modal) => {
@@ -264,9 +264,8 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
     setNotice((previous) => previous?.error ? null : previous);
     setModal(null);
   };
-  const showPerson = (id: string, network?: NetworkPersonActions) => {
+  const showPerson = (id: string) => {
     if (id === profile.id) go('profile');
-    else if (network) show({ kind: 'person', id, network });
     else router.push(`/members/${encodeURIComponent(id)}`);
   };
   const openMessages = (id: string) => { setModal(null); router.push(`/messages?person=${encodeURIComponent(id)}`); };
@@ -320,7 +319,7 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
       {section === 'messages' && <Messages key={profile.id} dashboard={dashboard} target={inboxTarget} revision={inboxRevision} select={selectThread} />}
       {section === 'saved' && <Saved {...props} />}
       {section === 'member' && <MemberProfileView key={pathname} memberId={pathname.split('/')[2]}
-        dashboard={dashboard} action={action} message={openMessages} />}
+        dashboard={dashboard} action={action} message={openMessages} reload={reload} />}
       {section === 'profile' && <><Profile {...props} /><ProfileCertificates key={profile.id} profileId={profile.id} />
         <ProfileService key={profile.id + '-services'} memberId={profile.id} mine /></>}
       {section === 'settings' && <SettingsView key={profile.id} dashboard={dashboard} action={action}
@@ -410,7 +409,7 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
       </details>
     </nav>
     <main className="main-content" id="main-content" tabIndex={-1}>
-      <div className={activeView === 'home' || activeView === 'events' ? 'workspace' : 'workspace other-view'}>
+      <div className={activeView === 'home' || activeView === 'events' || view === 'member' ? 'workspace' : 'workspace other-view'}>
         {children}
       </div>
     </main>

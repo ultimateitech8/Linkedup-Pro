@@ -1,9 +1,10 @@
+import type { JobPublication } from './data';
 import type { AccessOptions, OnboardingStatus } from './data';
 import type { CompanyResponse, TeamProject } from './company-data';
 import { adminHref, isAdminSection } from './admin-navigation';
 import { isWorkspaceSection, legacyWorkspaceHref, positiveRouteId } from './workspace-routes';
 
-export type PublicAccess = AccessOptions & { memberId: string | null; onboardingStatus?: OnboardingStatus };
+export type PublicAccess = AccessOptions & { memberId: string | null; onboardingStatus?: OnboardingStatus; adminOnly?:boolean };
 export const guestAccess: PublicAccess = { memberId: null, demoMode: false, emailEnabled: false, inviteOnly: true };
 
 export type PublicJob = {
@@ -20,7 +21,7 @@ export type PublicJobDetail = PublicJob & {
 export type SimilarJob = Pick<PublicJob, 'id' | 'title' | 'company' | 'companyId' | 'hasLogo' | 'location' | 'workMode' | 'employmentType'> & {
   salary: string; reason: 'Shared skills' | 'Similar role' | 'Same company';
 };
-export type MemberJobDetail = PublicJobDetail & { closed: boolean; hiddenByModeration: boolean; publiclyListed: boolean; teamProjects: TeamProject[] };
+export type MemberJobDetail = PublicJobDetail & JobPublication & { closed: boolean; hiddenByModeration: boolean; publiclyListed: boolean; teamProjects: TeamProject[] };
 export type PublicCompany = {
   id: number; slug: string; name: string; industry: string; headquarters: string; workplace: string; hasLogo: boolean; openRoles: number; verified: boolean;
 };
@@ -104,8 +105,9 @@ export function safeReturn(value: string) {
   if (target.origin !== origin) return '/';
   if (target.pathname==='/admin' && !target.hash) {
     const tab = target.searchParams.get('tab') ?? '';
-    return adminHref(isAdminSection(tab) ? tab : undefined);
+    return adminHref(isAdminSection(tab) ? tab : undefined,target.searchParams.get('q')?.trim().slice(0,120));
   }
+  if (/^\/admin\/invite\/[\w-]{43}$/.test(target.pathname) && !target.search && !target.hash) return target.pathname;
   if (target.pathname==='/account/deletion' && !target.search && /^#[A-Za-z0-9_-]{43}$/.test(target.hash)) {
     return target.pathname+target.hash;
   }

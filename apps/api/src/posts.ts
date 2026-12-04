@@ -66,7 +66,7 @@ const postDetails = `
       FROM feed_attachments f WHERE f.post_id=post.id),'[]') AS attachments,
     (SELECT json_build_object('id', j.id,'title',j.title,'company',COALESCE(jc.name,j.company),'closed',NOT (${openJob}))
       FROM jobs j LEFT JOIN professional_companies jc ON jc.id=j.company_id
-      WHERE j.id=post.shared_job_id AND j.moderation_hidden_at IS NULL) AS "sharedJob",
+      WHERE j.id=post.shared_job_id AND j.publication_status='published' AND j.moderation_hidden_at IS NULL) AS "sharedJob",
     CASE WHEN poll.post_id IS NOT NULL THEN json_build_object('question',poll.question,'options',poll.options,'closesAt',poll.closes_at,
       'closed',poll.closes_at<=now(),'choice',vote.choice,'counts',
       CASE WHEN poll.closes_at<=now() OR vote.choice IS NOT NULL OR post.author_id=$1 THEN

@@ -229,10 +229,11 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
   }
 
   const needsPassword = mode === 'signUp' || mode === 'signIn' || mode === 'reset';
-  return <main className="auth-page"><section className="card auth-card">
-    <a href="/" className="brand-home-link" aria-label="Linkedup Pro home"><Brand /></a>
-    <h1>{mode === 'verify' && verifyError ? 'Verification link expired or invalid' : screen.title}</h1>
+  return <main className={admin ? 'auth-page admin-auth-page' : 'auth-page'}><section className="card auth-card">
+    <a href={admin ? '/admin' : '/'} className="brand-home-link" aria-label={admin ? 'Linkedup Pro Administration' : 'Linkedup Pro home'}><Brand /></a>
+    <h1>{mode === 'verify' && verifyError ? 'Verification link expired or invalid' : admin && mode==='signIn' ? 'Staff sign in' : screen.title}</h1>
     {mode === 'signUp' && <p className="auth-step">Account · Step 1 of 3</p>}
+    {mode === 'signIn' && !admin && /suspend/i.test(error) && <a className="text-link" href="/support/appeal">Appeal account suspension</a>}
     {mode === 'signIn' && admin && <p className="muted">Sign in to Administration with your Linkedup Pro password.</p>}
     {mode === 'signIn' && /^\/games(?:\?|$)/.test(returnTo) && <p className="muted">Sign in to play today’s puzzle.</p>}
     {mode === 'signUp' && options.inviteOnly && <p className="muted">Use the email address that received the beta invitation.</p>}
@@ -267,7 +268,7 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
       onClick={() => { setBackup(!backup); setError(''); }}>{backup ? 'Use authenticator code' : 'Use a backup code'}</button>}
     {mode === 'signIn' ? <div className="auth-links">
       {options.emailEnabled && <button className="text-link" onClick={() => change('forgot')} disabled={busy}>Forgot password?</button>}
-      <button className="text-link" onClick={() => change('signUp')} disabled={busy}>Create an account</button>
+      {!admin && <button className="text-link" onClick={() => change('signUp')} disabled={busy}>Create an account</button>}
     </div> : <button className="text-link auth-switch" onClick={() => change('signIn')} disabled={busy}>Back to sign in</button>}
     {mode === 'signIn' && !admin && !!options.loginProviders?.length && <div className="auth-providers">
       {options.loginProviders.map((provider) => <button className="button secondary full" key={provider} disabled={busy} onClick={async () => {
@@ -279,7 +280,7 @@ export function AuthScreen({ options, link, loginDemo, signedIn, join, returnTo,
         catch (failure) { setError((failure as Error).message); setBusy(false); }
       }}>Continue with {providerLabels[provider]}</button>)}
     </div>}
-    {options.demoMode && mode === 'signIn' && <button className="button secondary full" onClick={async () => {
+    {(admin ? options.adminDemoMode : options.demoMode) && mode === 'signIn' && <button className="button secondary full" onClick={async () => {
       setBusy(true);
       setError('');
       try {

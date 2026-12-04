@@ -1,3 +1,4 @@
+import { monitorOperation } from './platform-health.js';
 import { BadRequestException, Body, Controller, Get, HttpCode, Post, Query, Req, ServiceUnavailableException, type RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import type Stripe from 'stripe';
@@ -62,7 +63,10 @@ export class BillingController {
     } catch {
       throw new BadRequestException('Invalid Stripe signature or payload.');
     }
-    if (!(await applyAdBillingEvent(stripe,event))) await applyBillingEvent(stripe,event);
+    const provider = stripe;
+    await monitorOperation('Stripe webhooks',event.livemode ? 'Live' : 'Test',async () => {
+      if (!(await applyAdBillingEvent(provider,event))) await applyBillingEvent(provider,event);
+    });
     return { received: true };
   }
 }

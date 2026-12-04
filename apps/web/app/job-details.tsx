@@ -1,20 +1,43 @@
 'use client';
 
+import Link from 'next/link';
+import { Code2 } from 'lucide-react';
 import { useApiResource } from './api-resource';
-import type { JobSkillReport } from './ai-data';
+import { caseStudyHref,courseHref,pathHref,projectHref,type LearningPath } from './learning-data';
 
-export function SkillMatch({ jobId }: { jobId: number }) {
-  const { snapshot, refresh } = useApiResource<JobSkillReport>(`ai/jobs/${jobId}/fit`);
-  return <section className="job-match" aria-label="Why this job">
-    <h2>Why this job</h2>
-    {!snapshot ? <p className="muted" role="status">Comparing your profile skills…</p> : 'error' in snapshot ? <div role="alert">
-      <p className="form-error">{snapshot.error}</p><button type="button" className="text-link" onClick={refresh}>Try again</button>
-    </div> : <>
-      <p><strong>{snapshot.data.matched.length} of {snapshot.data.requiredSkills.length}</strong> required skills listed on your profile</p>
-      {!!snapshot.data.matched.length && <div className="job-match-group"><strong>On your profile</strong>
-        <div className="skill-list">{snapshot.data.matched.map((skill) => <span className="status green" key={skill}>{skill}</span>)}</div></div>}
-      {!!snapshot.data.missingFromProfile.length && <div className="job-match-group"><strong>Not listed on your profile</strong>
-        <div className="skill-list">{snapshot.data.missingFromProfile.map((skill) => <span className="status" key={skill}>{skill}</span>)}</div></div>}
-    </>}
+export function JobLearning({ id }: { id:number }) {
+  type Match = { title:string; premiumOnly:boolean; matchingSkills:string[] };
+  const { snapshot,refresh } = useApiResource<{
+    skills:{ name:string; listed:boolean; evidence:{ title:string; courseId:number; projectId:number | null } | null }[];
+    courses:(Match & { id:number })[]; paths:LearningPath[]; projects:(Match & { courseId:number })[];
+  }>(`learning/jobs/${id}`);
+  if (snapshot && 'error' in snapshot) return <section className="guest-card guest-detail-body learning-section">
+    <p role="alert">{snapshot.error}</p><button className="text-link" onClick={refresh}>Retry skill comparison</button>
+  </section>;
+  if (!snapshot || !snapshot.data.skills.length) return null;
+  const { skills,courses,projects,paths } = snapshot.data;
+  return <section className="guest-card guest-detail-body learning-section">
+    <h2><Code2 size={19} /> Your skills for this role</h2>
+    <ul className="learning-inline-list">{skills.map(({name,listed,evidence}) => <li key={name}>
+      <div><strong>{name}</strong>{evidence && <p><Link className="text-link"
+        href={evidence.projectId ? caseStudyHref(evidence.projectId) : projectHref(evidence.courseId)}>{evidence.title}</Link></p>}</div>
+      <div className="project-tags">
+        {listed && <span className="status">On your profile</span>}
+        {evidence && <span className="status green">Instructor-reviewed project</span>}
+        {!listed && !evidence && <span className="status violet">Skill to build</span>}
+      </div>
+    </li>)}</ul>
+    {(courses.length>0 || projects.length>0 || paths.length>0) && <><h3>Build skills for this role</h3>
+      <ul className="learning-inline-list">
+        {projects.map((project) => <li key={'project-'+project.courseId}><div>
+          <Link className="text-link" href={projectHref(project.courseId)}>{project.title}</Link>
+          <p className="learning-meta">Practice {project.matchingSkills.join(', ')}</p></div>
+          <span className="status">{project.premiumOnly ? 'Premium project' : 'Practice project'}</span></li>)}
+        {courses.map((course) => <li key={'course-'+course.id}><div><Link className="text-link" href={courseHref(course.id)}>{course.title}</Link>
+          <p className="learning-meta">Covers {course.matchingSkills.join(', ')}</p></div>
+          <span className="status">{course.premiumOnly ? 'Premium course' : 'Course'}</span></li>)}
+        {paths.map((path) => <li key={'path-'+path.id}><Link className="text-link" href={pathHref(path.id)}>{path.title}</Link>
+          <span className="status">Learning path</span></li>)}
+      </ul></>}
   </section>;
 }

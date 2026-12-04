@@ -1,0 +1,34 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:03.880
+The source table contains one event
+per row. The report needs one row
+
+00:00:03.880 --> 00:00:07.703
+per week. Write down that change in
+grain before selecting fields or
+
+00:00:07.703 --> 00:00:08.940
+joining another table.
+
+00:00:09.390 --> 00:00:13.463
+A member may finish onboarding more
+than once. Count distinct member
+
+00:00:13.463 --> 00:00:17.296
+identifiers within the week, and
+define which event qualifies as
+
+00:00:17.296 --> 00:00:17.955
+activation.
+
+00:00:18.405 --> 00:00:22.030
+Work through a few rows by hand,
+including a duplicate event and a
+
+00:00:22.030 --> 00:00:25.931
+missing completion. Check the result
+against the query before adding it
+
+00:00:25.931 --> 00:00:26.755
+to a dashboard.

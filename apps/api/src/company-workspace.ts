@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { companyCapability } from './company-access.js';
-import { jobDeadlineReached, openJob } from './jobs-query.js';
+import { openJob, openJobFor } from './job-visibility.js';
 import { db } from './database.js';
 import { eligibleMember } from './network.js';
 import type { Cover } from './publication-cover.js';
@@ -10,8 +10,8 @@ const companyProjectFields = `p.id,p.title,p.contribution,p.url,u.id AS "memberI
   open_job.id AS "jobId",open_job.title AS "jobTitle"`;
 const companyProjectTables = (publicOnly = false) => `FROM company_projects link JOIN projects p ON p.id=link.project_id
   JOIN "user" u ON u.id=p.owner_id JOIN "user" v ON v.id=p.verifier_id
-  LEFT JOIN jobs open_job ON open_job.id=link.job_id AND open_job.company_id=link.company_id AND NOT open_job.closed
-    AND open_job.moderation_hidden_at IS NULL AND NOT COALESCE(${jobDeadlineReached('open_job')},false)${publicOnly ? ' AND open_job.publicly_listed' : ''}`;
+  LEFT JOIN jobs open_job ON open_job.id=link.job_id AND open_job.company_id=link.company_id
+    AND ${openJobFor('open_job')}${publicOnly ? ' AND open_job.publicly_listed' : ''}`;
 const visibleCompanyProject = `link.approved AND p.is_public AND p.verified_at IS NOT NULL AND ${eligibleMember('u')} AND ${eligibleMember('v')}`;
 const publicCompanyOnly = `EXISTS(SELECT 1 FROM professional_companies c WHERE c.id=link.company_id AND c.publicly_listed)`;
 

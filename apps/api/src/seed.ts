@@ -1,5 +1,5 @@
-import { auth, db, demoEmail, demoPassword } from './database.js';
-import { seedLearning } from './learning-seed.js';
+import { adminDemoMode, auth, db, demoAdminEmail, demoAdminPassword, demoEmail, demoPassword } from './database.js';
+import { installLaunchTracks, seedCareerLearning, seedLearning } from './learning-seed.js';
 import { seedServiceDiscovery, seedServices } from './service-seed.js';
 import { seedWorkspace } from './workspace-seed.js';
 
@@ -19,15 +19,19 @@ const people = [
   { name: 'Noah Kim', email: 'noah@example.test', headline: 'Cybersecurity Analyst at ShieldWorks', location: 'Seoul, South Korea', skills: ['Cloud security', 'Threat modeling', 'Security operations'], about: 'Making security practices easier for product and engineering teams to adopt.' }
 ];
 
+async function ensureDemoAccount(account: { name:string;email:string;password:string;image?:string }) {
+  const existing = await db.query('SELECT id FROM "user" WHERE email=$1',[account.email]);
+  const id = existing.rows[0]?.id ?? (await auth.api.signUpEmail({ body:account })).user.id;
+  await db.query('UPDATE "user" SET "emailVerified"=true WHERE id=$1 AND NOT "emailVerified"',[id]);
+  return id;
+}
+
 export async function seed() {
+  if (adminDemoMode) await ensureDemoAccount({ name:'Linkedup Pro Admin',email:demoAdminEmail,password:demoAdminPassword });
   const ids: string[] = [];
   for (const person of people) {
-    const existing = await db.query('SELECT id FROM "user" WHERE email = $1', [person.email]);
-    const id = existing.rows[0]?.id ?? (await auth.api.signUpEmail({
-      body: { name: person.name, email: person.email, password: demoPassword,
-        ...(person.image ? { image: `/images/${person.image}.jpg` } : {}) }
-    })).user.id;
-    await db.query('UPDATE "user" SET "emailVerified"=true WHERE id=$1 AND NOT "emailVerified"', [id]);
+    const id = await ensureDemoAccount({ name:person.name,email:person.email,password:demoPassword,
+      ...(person.image ? { image:`/images/${person.image}.jpg` } : {}) });
     await db.query(
       'INSERT INTO profiles(user_id, headline, location, about, skills) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
       [id, person.headline, person.location, person.about, person.skills]
@@ -375,7 +379,8 @@ export async function seed() {
     }
     const workspaceMarker = await client.query('INSERT INTO demo_seed VALUES (12) ON CONFLICT DO NOTHING RETURNING id');
     if (workspaceMarker.rowCount) await seedWorkspace(client, { alex, maya, jordan, priya, daniel });
-    const eventProgramMarker = await client.query('INSERT INTO demo_seed VALUES (13) ON CONFLICT DO NOTHING RETURNING id');
+    // Older checkouts used 13 and 14 for different demo content.
+    const eventProgramMarker = await client.query('INSERT INTO demo_seed VALUES (15) ON CONFLICT DO NOTHING RETURNING id');
     if (eventProgramMarker.rowCount) {
       const programs = [
         { host: maya, title: 'Design Systems Live', speaker: 'Maya Chen', headline: 'Design Lead at Studio North',
@@ -404,8 +409,12 @@ export async function seed() {
           WHERE NOT EXISTS (SELECT 1 FROM event_announcements WHERE event_id=$1)`, [event.id, program.update]);
       }
     }
-    const serviceDiscoveryMarker = await client.query('INSERT INTO demo_seed VALUES (14) ON CONFLICT DO NOTHING RETURNING id');
+    const serviceDiscoveryMarker = await client.query('INSERT INTO demo_seed VALUES (16) ON CONFLICT DO NOTHING RETURNING id');
     if (serviceDiscoveryMarker.rowCount) await seedServiceDiscovery(client, { alex, maya, jordan, daniel });
+    const careerLearningMarker = await client.query('INSERT INTO demo_seed VALUES (17) ON CONFLICT DO NOTHING RETURNING id');
+    if (careerLearningMarker.rowCount) await seedCareerLearning(client,maya);
+    const launchLearningMarker = await client.query('INSERT INTO demo_seed VALUES (18) ON CONFLICT DO NOTHING RETURNING id');
+    if (launchLearningMarker.rowCount) await installLaunchTracks(client,maya);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

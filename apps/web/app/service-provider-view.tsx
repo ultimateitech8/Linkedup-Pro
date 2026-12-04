@@ -1,5 +1,6 @@
 'use client';
 
+import { ReportAction } from './platform-report';
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { Clock3, Globe2, Info, MapPin, MessageCircle } from 'lucide-react';
@@ -110,6 +111,7 @@ export function ProviderPage({ id, listing, requesterId, requesterName }: { id: 
             aria-label={selected ? undefined : `Request proposal for ${offering.title}`}
             onClick={() => setRequest({ kind: 'proposal', offering })}>Request proposal</button>}
             {offering.active && <ServiceBookmark offering={offering} refresh={refresh} />}
+            {!provider.mine && offering.active && <ReportAction label="Report service" path={`reports/service/${offering.id}`} />}
           </>} />)}
       </div> : <Empty title="No service listings yet" />}
       {request && <NewServiceRequestForm provider={provider} offering={request.offering} kind={request.kind} requesterId={requesterId}

@@ -1,6 +1,7 @@
 import { db } from './database.js';
 import { openJob } from './jobs-query.js';
 import { notifyMember } from './realtime.js';
+import { monitorOperation } from './platform-health.js';
 
 async function sendFollowUpAlerts() {
   return (await db.query<{ user_id: string }>(`WITH due AS (
@@ -36,7 +37,10 @@ export function startSalesAlerts() {
     processing = true;
     try {
       const recipients = new Set<string>();
-      const results = await Promise.allSettled([sendFollowUpAlerts(), sendWatchedJobAlerts()]);
+      const results = await Promise.allSettled([
+        monitorOperation('Sales follow-up alerts','',sendFollowUpAlerts),
+        monitorOperation('Watched company job alerts','',sendWatchedJobAlerts)
+      ]);
       for (const result of results) {
         if (result.status === 'fulfilled') result.value.forEach((entry) => recipients.add(entry.user_id));
         else console.error('Sales alert delivery failed', result.reason);

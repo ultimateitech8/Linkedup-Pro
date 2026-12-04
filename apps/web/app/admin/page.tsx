@@ -2,21 +2,26 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { Activity, ClipboardList, FileCheck2, Megaphone, ShieldCheck, Users, Wallet, BriefcaseBusiness, type LucideIcon } from 'lucide-react';
+import { Activity, Bell, BookOpen, BriefcaseBusiness, Building2, ClipboardList, FileCheck2, Megaphone, Search, ShieldCheck, Users, UserCog, Wallet, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { adminHref, adminSections, allowedAdminSections, isAdminSection, type AdminSection } from '../admin-navigation';
+import { adminHref, adminNavGroups, adminSections, adminSignInHref, allowedAdminSections, isAdminSection, staffRoleLabels,
+  type AdminPermission, type StaffRole } from '../admin-navigation';
 import { AdminView } from '../admin-view';
 import { Brand } from '../components';
 import { ModerationView } from '../moderation-view';
-import { signInHref, single, type SearchParams } from '../public-data';
+import { single, type SearchParams } from '../public-data';
 import { AdminSessionAction } from './session-action';
+import { AnnouncementsView } from './announcements-view';
+import { StaffView } from './staff-view';
+import { OperationsView } from './operations-view';
+import { AdminSidebar } from './sidebar';
 
 export const metadata: Metadata = { title: 'Administration | Linkedup Pro', robots: { index: false, follow: false } };
 
-type AdminAccess = { name: string; full: boolean; verification: 'setup'|'verify'|'ready'; demoSetupPassword?: string };
-const icons: Record<AdminSection,LucideIcon> = {
-  overview: Activity,review: FileCheck2,moderation: ShieldCheck,members: Users,jobs: BriefcaseBusiness,
-  campaigns: Megaphone,subscriptions: Wallet,audit: ClipboardList
+type AdminAccess = { name:string;role:StaffRole;permissions:AdminPermission[];verification:'setup'|'verify'|'ready' };
+const icons: Record<AdminPermission,LucideIcon> = {
+  overview:Activity,review:FileCheck2,moderation:ShieldCheck,members:Users,companies:Building2,jobs:BriefcaseBusiness,
+  learning:BookOpen,campaigns:Megaphone,subscriptions:Wallet,announcements:Bell,audit:ClipboardList,staff:UserCog
 };
 
 async function loadAccess() {
@@ -53,18 +58,25 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   const [query,access] = await Promise.all([searchParams,loadAccess()]);
   const section = single(query.tab);
   const requested = isAdminSection(section) ? section : undefined;
-  const destination = adminHref(requested);
-  if (access==='sign-in') redirect(signInHref(destination));
+  const search = single(query.q).trim().slice(0,120);
+  const caseFilters = Object.fromEntries(['source','kind','status','priority','age','assignee','sort'].flatMap((field) => {
+    const value = single(query[field]);
+    return value ? [[field,value]] : [];
+  }));
+  const caseKey = single(query.case);
+  const destination = requested==='review' ? '/admin?'+new URLSearchParams({tab:'review',...caseFilters,...(caseKey ? {case:caseKey} : {})})
+    : adminHref(requested,search);
+  if (access==='sign-in') redirect(adminSignInHref(destination));
   if (access==='forbidden') return <AccessCard title="Staff access required">
     <p className="muted">Open Administration with an authorized Linkedup Pro account.</p>
-    <a className="button secondary" href="/">Back to Linkedup Pro</a>
+    <div className="button-row"><Link className="button primary" href={adminSignInHref(destination)}>Staff sign in</Link>
+      <a className="button secondary" href="/">Back to Linkedup Pro</a></div>
   </AccessCard>;
   if (access==='unavailable') return <AccessCard title="Administration is temporarily unavailable">
     <a className="button secondary" href={destination}>Try again</a>
   </AccessCard>;
   if (access.verification==='setup') return <AccessCard title="Set up two-step verification">
     <p className="muted">Create an authenticator setup in Settings to open the staff portal.</p>
-    {access.demoSetupPassword && <p className="muted">Demo password <code>{access.demoSetupPassword}</code></p>}
     <div className="button-row"><Link className="button primary" href="/settings">Open account settings</Link>
       <AdminSessionAction label="Sign out" /></div>
   </AccessCard>;
@@ -73,25 +85,41 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     <AdminSessionAction label="Sign in with verification" destination={destination} />
   </AccessCard>;
 
-  const navigation = allowedAdminSections(access.full);
-  const active = requested && navigation.includes(requested) ? requested : navigation[0];
+  const navigation = allowedAdminSections(access.permissions);
+  const active = requested==='search' || (requested && navigation.includes(requested)) ? requested : navigation[0];
+  const standalone = active==='staff' ? <StaffView /> : active==='announcements' ? <AnnouncementsView /> : null;
   return <div className="admin-shell">
     <a className="admin-skip" href="#admin-content">Skip to administration content</a>
-    <AdminHeader><div className="admin-top-actions">
-      <span className="admin-staff-name">{access.name}</span>
-      <a className="button secondary compact admin-back" href="/">Member app</a>
-      <AdminSessionAction label="Sign out" />
-    </div></AdminHeader>
+    <AdminHeader>
+      <form className="admin-global-search" method="get" action="/admin" role="search">
+        <input type="hidden" name="tab" value="search" />
+        <Search size={17} aria-hidden="true" />
+        <input name="q" type="search" minLength={2} maxLength={120} required aria-label="Search administration"
+          placeholder="Find members, listings, courses…" defaultValue={active==='search' ? search : ''} />
+        <button type="submit" className="button secondary compact">Search</button>
+      </form>
+      <div className="admin-top-actions">
+        <div className="admin-staff-name"><strong>{access.name}</strong><small>{staffRoleLabels[access.role]}</small></div>
+        <AdminSessionAction label="Sign out" />
+      </div>
+    </AdminHeader>
     <div className="admin-layout">
-      <aside className="admin-sidebar"><nav aria-label="Administration sections">
-        {navigation.map((section) => {
-          const Icon = icons[section];
-          return <a key={section} href={adminHref(section)} aria-current={section===active ? 'page' : undefined}>
-            <Icon size={18} /><span>{adminSections[section]}</span></a>;
+      <AdminSidebar key={active} active={adminSections[active]}><nav id="admin-section-nav" aria-label="Administration sections">
+        {adminNavGroups.map(({ label,sections }) => {
+          const allowed = sections.filter((section) => navigation.includes(section));
+          return allowed.length>0 && <div className="admin-nav-group" key={label}><p>{label}</p>
+            {allowed.map((section) => {
+              const Icon = icons[section];
+              return <Link key={section} href={adminHref(section)} aria-current={section===active ? 'page' : undefined}>
+                <Icon size={18} aria-hidden="true" /><span>{adminSections[section]}</span></Link>;
+            })}</div>;
         })}
-      </nav></aside>
+      </nav></AdminSidebar>
       <main className="admin-main" id="admin-content" tabIndex={-1}>
-        {active==='moderation' ? <ModerationView /> : <AdminView key={active} full={access.full} tab={active} />}
+        {active==='review' ? <><header className="page-intro"><h1>Operations queue</h1></header>
+          <OperationsView key={destination} initial={caseFilters} initialCase={caseKey} /></> : active==='moderation' ? <ModerationView /> : active==='staff' || active==='announcements' ? <>
+          <header className="page-intro"><h1>{adminSections[active]}</h1></header>{standalone}
+        </> : <AdminView key={active+':'+search} permissions={access.permissions} tab={active} query={search} />}
       </main>
     </div>
   </div>;

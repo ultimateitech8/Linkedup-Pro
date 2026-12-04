@@ -32,7 +32,7 @@ export function HiringWorkspace({ dashboard, action, show }: {
     {company && <Link className="text-link" href={`/companies/${company}`}>Back to {job.company}</Link>}
     <label className="card hiring-job-picker"><strong>Hiring workspace</strong><select aria-label="Choose a job to manage" value={job.id}
       onChange={(event) => setSelected(Number(event.target.value))}>
-      {owned.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.company}{item.closed ? ' (Closed)' : ''}</option>)}
+      {owned.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.company}{item.closed ? ' (Closed)' : item.publicationStatus==='pending' ? ' (In review)' : item.publicationStatus==='changes_requested' ? ' (Changes requested)' : ''}</option>)}
     </select></label>
     <HiringRole key={job.id} job={job} applications={dashboard.hiring.filter((item) => item.jobId===job.id)}
       action={action} show={show} ai={dashboard.me.aiAvailable} />
@@ -52,11 +52,14 @@ function HiringRole({ job, applications, action, show, ai }: {
     <section className="card content-card hiring-role">
       <div className="section-heading"><div><h2>{job.title}</h2><p className="muted">{job.company} · {applications.length} {applications.length===1 ? 'applicant' : 'applicants'}</p></div>
         {job.closed && <span className="status">{job.hiddenByModeration ? 'Hidden by moderation' : 'Closed'}</span>}
+        {!job.closed && job.publicationStatus==='pending' && <span className="status violet">In publication review</span>}
+        {!job.closed && job.publicationStatus==='changes_requested' && <span className="status violet">Changes requested</span>}
       </div>
+      {job.publicationNote && <p className="body-copy">{job.publicationNote}</p>}
       <div className="button-row">
         <Link className="button secondary compact" href={jobPageHref(job.id,'manage')} prefetch={false}>View listing</Link>
-        {!job.closed && <button className="button secondary compact" onClick={() => show({ kind: 'editJob', id: job.id })}>Edit listing</button>}
-        {!job.closed && job.companyId && <Link className="button secondary compact"
+        {!job.closed && <button className="button secondary compact" onClick={() => show({ kind: 'editJob', id: job.id })}>{job.publicationStatus==='changes_requested' ? 'Edit and resubmit' : 'Edit listing'}</button>}
+        {!job.closed && job.companyId && (!job.publicationStatus || job.publicationStatus==='published') && <Link className="button secondary compact"
           href={`/advertising?new=1&company=${job.companyId}&job=${job.id}`}>Promote listing</Link>}
         {applications.length>0 && <a className="button secondary compact" href={`/api/hiring/jobs/${job.id}/export`} download><Download size={16} /> Applicants CSV</a>}
         {!job.closed && <button className="button secondary compact" onClick={() => {

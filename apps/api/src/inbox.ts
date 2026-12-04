@@ -1,3 +1,4 @@
+import { monitorOperation } from './platform-health.js';
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -487,7 +488,7 @@ export async function sendInboxReminders() {
 }
 
 export function startInboxReminders() {
-  const deliver = () => void sendInboxReminders().catch((error: unknown) => {
+  const deliver = () => void monitorOperation('Inbox reminders','',sendInboxReminders).catch((error: unknown) => {
     console.error('Message reminder delivery failed.', error instanceof Error ? error.message : '');
   });
   deliver();

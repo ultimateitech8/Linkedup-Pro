@@ -1,6 +1,7 @@
 import { cache } from 'react';
 import { headers } from 'next/headers';
 import { guestAccess, type MemberJobDetail, type PublicAccess } from './public-data';
+import type { CaseStudyDetail,Certificate } from './learning-data';
 
 async function loadDirectory<T>(path: string, session: boolean): Promise<T | null> {
   const api = process.env.API_INTERNAL_URL ?? 'http://127.0.0.1:4000';
@@ -21,6 +22,14 @@ export function loadPublic<T>(path: string, session = false) {
 
 export function loadMemberJob(id: string) {
   return loadDirectory<MemberJobDetail>(`jobs/${id}`, true);
+}
+
+export function loadLearningVerification(id: string) {
+  return loadDirectory<Certificate>(`learning/verification/${id}`,false);
+}
+
+export function loadLearningCaseStudy(id:string,member:boolean) {
+  return loadDirectory<CaseStudyDetail>(`learning/${member ? '' : 'public/'}case-studies/${id}`,member);
 }
 
 export const publicAccess = cache(async () => {

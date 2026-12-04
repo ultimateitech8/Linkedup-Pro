@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import {
-  deleteProfileEntry, endorseSkill, getProfileDetails, profileEntry, profileExtras, profileImage, profileMediaKinds,
+  deleteProfileEntry, endorseSkill, getProfileDetails, memberProfileActivity, profileEntry, profileExtras, profileImage, profileMediaKinds,
   recommendProfile, saveProfileEntry, setRecommendationVisibility, updateProfileExtras, updateProfileMedia
 } from './profile-details.js';
 import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
@@ -18,6 +18,11 @@ export class ProfileDetailsController {
   @Get('profiles/:id/details')
   async details(@Req() request: Request, @Param('id') id: string) {
     return getProfileDetails(read(memberId, id), (await requireUser(request)).id);
+  }
+
+  @Get('profiles/:id/activity')
+  async activity(@Req() request: Request, @Param('id') id: string) {
+    return memberProfileActivity((await requireUser(request)).id, read(memberId,id));
   }
 
   @Patch('profile/details')

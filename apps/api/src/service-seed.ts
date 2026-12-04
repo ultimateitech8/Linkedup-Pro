@@ -40,7 +40,9 @@ export async function seedServiceDiscovery(client: PoolClient, members: { alex: 
     [listing.provider_id,listing.id,sample.title,sample.summary,sample.outcome]);
   }
   await client.query(`INSERT INTO service_project_briefs(client_id,client_key,title,description,category,budget,currency,deadline)
-    VALUES($1,gen_random_uuid(),'Demo brief: Audit a product component library',
+    SELECT $1,gen_random_uuid(),'Demo brief: Audit a product component library',
       'Sample project brief for exploring LinkedUp Services. Review our interface components and prepare a short list of accessibility and consistency improvements.',
-      'Design',3000000,'INR',CURRENT_DATE+21)`, [members.alex]);
+      'Design',3000000,'INR',CURRENT_DATE+21
+    WHERE NOT EXISTS (SELECT 1 FROM service_project_briefs WHERE client_id=$1
+      AND title='Demo brief: Audit a product component library')`, [members.alex]);
 }

@@ -162,10 +162,14 @@ export function useProfileDetails(id: string | null, revision?: number) {
 }
 
 export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto = false, close, resource,
-  showOwnActions = true, addRequest = 0, detailsRequest = 0, hideContact = false, hideCareerStatus = false }: {
+  showOwnActions = true, addRequest = 0, detailsRequest = 0, hideContact = false, hideCareerStatus = false, visitorPage = false,
+  evidenceForSkill, evidenceTarget='#member-featured-heading' }: {
   id: string; viewer: string; action: Action; connected?: boolean; hasPhoto?: boolean; close?: () => void;
   resource?: ReturnType<typeof useProfileDetails>;
   showOwnActions?: boolean; addRequest?: number; detailsRequest?: number; hideContact?: boolean; hideCareerStatus?: boolean;
+  visitorPage?: boolean;
+  evidenceForSkill?: (skill:string) => (() => void) | undefined;
+  evidenceTarget?: string;
 }) {
   const own = id === viewer;
   const [editor, setEditor] = useState<'details' | 'new' | { newKind: RecordKind } | ProfileEntry | null>(null);
@@ -186,8 +190,9 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
   const details = snapshot.data;
   const careerStatus = hideCareerStatus ? '' : details.careerStatus;
   const recommendation = details.recommendations.find((item) => item.authorId === viewer);
+  const recommendations = visitorPage && !viewer ? details.recommendations.filter((item) => item.visible) : details.recommendations;
   return <div className="profile-records">
-    {!own && details.hasBanner && <img className="profile-member-banner" src={profilePicture(id, 'banner')} alt="" />}
+    {!own && !visitorPage && details.hasBanner && <img className="profile-member-banner" src={profilePicture(id, 'banner')} alt="" />}
     {own && showOwnActions && <div className="profile-record-actions">
       <button className="button secondary" onClick={() => setEditor('details')}><Pencil size={16} /> Profile details and photos</button>
       <button className="button primary" onClick={() => setEditor('new')}><Plus size={17} /> Add profile section</button>
@@ -198,8 +203,9 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
       {details.contactEmail && <a className="text-link" href={`mailto:${details.contactEmail}`}><Mail size={16} />{details.contactEmail}</a>}
       {details.website && <a className="text-link" href={details.website} target="_blank" rel="noopener noreferrer">Visit website</a>}
     </section>}
-    <ProfilePublications entries={details.articles} open={close} />
-    <EntryList entries={details.entries} showEmpty={own} add={own ? (kind,section) => kind === 'experience' || kind === 'education' ?
+    {!visitorPage && <ProfilePublications entries={details.articles} open={close} />}
+    <EntryList entries={visitorPage ? details.entries.filter((entry) => entry.kind === 'experience') : details.entries}
+      showEmpty={own} add={own ? (kind) => kind === 'experience' || kind === 'education' ?
       <div className="profile-entry-header-actions">
         <button className="icon-btn profile-entry-add" type="button" aria-label={`Add ${kind}`} title={`Add ${kind}`}
           onClick={() => setEditor({ newKind: kind })}><Plus size={18} /></button>
@@ -213,13 +219,17 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
             await action(`profile/entries/${entry.id}`, undefined, 'Profile section removed', 'DELETE')) refresh();
       }}><Trash2 size={16} /></button>
     </div> : undefined} />
-    {(details.skills.length > 0 || own) && <section className="card content-card profile-entry-section">
+    {(details.skills.length > 0 || own) && <section className="card content-card profile-entry-section" id={visitorPage ? 'member-skills' : undefined}>
       <div className="profile-entry-heading"><h2>Skills</h2>{own && <div className="profile-entry-header-actions">
         <button className="icon-btn profile-entry-add" type="button" aria-label="Add skill" title="Add skill" onClick={() => setSkillEditor('add')}><Plus size={18} /></button>
         <button className="icon-btn profile-entry-edit" type="button" aria-label="Edit skills" title="Edit skills" onClick={() => setSkillEditor('edit')}><Pencil size={17} /></button>
       </div>}</div>
-      {details.skills.length > 0 ? <ul className="profile-skill-rows">{details.skills.map(({ skill, count, endorsed }, index) => <li key={skill + index}>
-        <span><strong>{skill}</strong><small>{count} {count === 1 ? 'endorsement' : 'endorsements'}</small></span>
+      {details.skills.length > 0 ? <ul className="profile-skill-rows">{details.skills.map(({ skill, count, endorsed }, index) => {
+        const showEvidence = evidenceForSkill?.(skill);
+        return <li key={skill + index}>
+        <span>{showEvidence ? <a className="text-link" href={evidenceTarget} onClick={showEvidence}
+          aria-label={skill+' · View reviewed work'}><strong>{skill}</strong></a> : <strong>{skill}</strong>}
+          <small>{count} {count === 1 ? 'endorsement' : 'endorsements'}{showEvidence && ' · Reviewed work'}</small></span>
         {!own && (connected || endorsed) && <button className="button secondary compact" aria-pressed={endorsed}
           disabled={Boolean(busySkill)} onClick={async () => {
             setBusySkill(skill);
@@ -228,17 +238,19 @@ export function ProfileRecords({ id, viewer, action, connected = false, hasPhoto
                 endorsed ? 'Endorsement removed' : 'Skill endorsed', 'PUT')) refresh();
             } finally { setBusySkill(''); }
           }}><BadgeCheck size={15} />{endorsed ? 'Endorsed' : 'Endorse'}<span className="sr-only"> {skill}</span></button>}
-      </li>)}</ul> : <p className="muted">Add skills to highlight your professional strengths.</p>}
+      </li>; })}</ul> : <p className="muted">Add skills to highlight your professional strengths.</p>}
     </section>}
-    {(details.recommendations.length > 0 || connected) && <section className="card content-card profile-entry-section">
+    {visitorPage && <EntryList entries={details.entries.filter((entry) => entry.kind !== 'experience' && entry.kind !== 'featured')} />}
+    {(recommendations.length > 0 || connected) && <section className="card content-card profile-entry-section">
       <h2>Recommendations</h2>
-      <RecommendationList entries={details.recommendations} actions={own ? (author, visible) =>
+      <RecommendationList entries={recommendations} actions={own ? (author, visible) =>
         <button className="button secondary compact" onClick={async () => {
           if (await action(`profile/recommendations/${encodeURIComponent(author)}`, { visible: !visible },
             visible ? 'Recommendation hidden' : 'Recommendation approved', 'PATCH')) refresh();
         }}>{visible ? 'Hide' : 'Approve'}</button> : undefined} />
       {!own && connected && <Recommend id={id} body={recommendation?.body} action={action} refresh={refresh} />}
     </section>}
+    {visitorPage && <ProfilePublications entries={details.articles} />}
     {editor === 'details' && <ProfileEditor details={details} hasPhoto={hasPhoto} action={action} close={() => setEditor(null)} refresh={refresh} />}
     {manageKind && <Dialog title={`Edit ${recordTypes[manageKind].heading.toLowerCase()}`} close={() => setManageKind(null)} className="profile-section-manager-dialog">
       <p className="muted profile-section-manager-copy">Choose the entry you want to update.</p>

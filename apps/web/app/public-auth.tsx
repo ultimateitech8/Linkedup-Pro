@@ -19,6 +19,6 @@ export function PublicAuth({ options, join, returnTo, callback, oauthError, twoF
   }, [callback]);
   if (link === undefined) return <main className="initial-screen"><Brand /><p role="status">Opening your account link…</p></main>;
   return <AuthScreen options={options} join={join} link={link} returnTo={returnTo} oauthError={oauthError} admin={admin} twoFactorPending={twoFactorPending}
-    loginDemo={() => api(`demo/${admin ? 'maya' : 'alex'}`, { method: 'POST' })}
-    signedIn={() => window.location.replace(onboardingHref(returnTo))} />;
+    loginDemo={() => api(`demo/${admin ? 'admin' : 'alex'}`, { method: 'POST' })}
+    signedIn={() => window.location.replace(admin ? returnTo : onboardingHref(returnTo))} />;
 }

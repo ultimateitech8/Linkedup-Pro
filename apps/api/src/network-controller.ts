@@ -53,8 +53,8 @@ export class NetworkController {
   }
 
   @Get('people/:id/mutual')
-  async mutual(@Req() request: Request, @Param('id') id: string) {
-    return mutualContacts((await requireUser(request)).id,read(memberId,id));
+  async mutual(@Req() request: Request, @Param('id') id: string, @Query('offset') offset: unknown) {
+    return mutualContacts((await requireUser(request)).id,read(memberId,id),read(offsetField,offset));
   }
 
   @Get('introductions')

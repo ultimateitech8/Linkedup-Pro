@@ -5,6 +5,7 @@ import { managesCompany } from './company-access.js';
 import { adReviewRequired, db } from './database.js';
 import type { Cover } from './publication-cover.js';
 import { adBillingRequired, adBillingLive, fundedAd } from './ad-billing.js';
+import { openJob, openJobFor } from './job-visibility.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optional = (max: number) => z.string().trim().max(max).default('');
@@ -44,7 +45,8 @@ const actions = {
 export const visibleSourcePost = 'p.id IS NOT NULL AND p.hidden_at IS NULL AND p.company_hidden_at IS NULL';
 export const availableCreative = `(a.format<>'Sponsored post' OR (${visibleSourcePost} AND p.company_id=a.company_id))`;
 export const availableAdJob = `(a.objective<>'job' OR EXISTS(
-  SELECT 1 FROM jobs advertised WHERE advertised.id=a.job_id AND advertised.company_id=a.company_id AND NOT advertised.closed AND advertised.moderation_hidden_at IS NULL))`;
+  SELECT 1 FROM jobs advertised WHERE advertised.id=a.job_id AND advertised.company_id=a.company_id
+    AND ${openJobFor('advertised')}))`;
 const selectedCampaign = `FROM ad_campaigns a JOIN professional_companies c ON c.id=a.company_id
   LEFT JOIN posts p ON p.id=a.post_id`;
 const campaignFields = `a.id,a.company_id AS "companyId",c.name AS "companyName",a.name,a.format,a.post_id AS "postId",
@@ -85,7 +87,7 @@ export async function adSourcePosts(member: string, company: number) {
 }
 
 export async function adSourceJobs(member: string, company: number) {
-  const { rows } = await db.query(`SELECT j.id,j.title FROM jobs j WHERE j.company_id=$2 AND NOT j.closed AND j.moderation_hidden_at IS NULL
+  const { rows } = await db.query(`SELECT j.id,j.title FROM jobs j WHERE j.company_id=$2 AND ${openJob}
     AND ${managesCompany('j.company_id', '$1')} ORDER BY j.id DESC LIMIT 200`, [member,company]);
   return rows;
 }

@@ -1,3 +1,4 @@
+import { monitorOperation } from './platform-health.js';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { db } from './database.js';
@@ -214,9 +215,10 @@ export async function saveGroupPreferences(member:string,id:number,changes:Parti
 }
 
 export async function reportGroup(member:string,id:number,reason:string) {
-  const result = await db.query(`INSERT INTO group_reports(group_id,user_id,reason)
-    SELECT id,$2,$3 FROM professional_groups WHERE id=$1 ON CONFLICT(group_id,user_id) DO UPDATE SET reason=EXCLUDED.reason,created_at=now()`,[id,member,reason]);
-  if (!result.rowCount) throw new NotFoundException('This group is unavailable.');
+  const { rows:[result] } = await db.query(`WITH target AS (SELECT id FROM professional_groups WHERE id=$1), reported AS (
+    INSERT INTO group_reports(group_id,user_id,reason) SELECT id,$2,$3 FROM target ON CONFLICT DO NOTHING
+  ) SELECT EXISTS(SELECT 1 FROM target) AS found`,[id,member,reason]);
+  if (!result.found) throw new NotFoundException('This group is unavailable.');
   return { ok:true };
 }
 
@@ -276,7 +278,7 @@ export async function sendGroupDigests() {
 }
 
 export function startGroupDigests() {
-  const deliver = () => void sendGroupDigests().catch((error:unknown) => {
+  const deliver = () => void monitorOperation('Group digests','',sendGroupDigests).catch((error:unknown) => {
     console.error('Group digest delivery failed.',error instanceof Error ? error.message : '');
   });
   deliver();

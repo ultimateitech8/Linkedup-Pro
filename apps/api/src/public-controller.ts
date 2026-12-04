@@ -6,7 +6,7 @@ import { managesJob } from './company-access.js';
 import { companyImage } from './companies.js';
 import { verifiedCompany } from './company-verification.js';
 import { companyJobProjects, companyPageProjects, companyResponseHistory } from './company-workspace.js';
-import { db, demoMode, emailEnabled, inviteOnly, loginProviders } from './database.js';
+import { adminDemoMode, db, demoMode, emailEnabled, inviteOnly, isDemoAdmin, loginProviders } from './database.js';
 import { hiringListingFields, openJob, publishedJob, similarJobs } from './jobs-query.js';
 import { jobEmploymentTypes, jobWorkModes } from './job-skills.js';
 import { profileArticles, profileEntries, profileImage, profileMediaKinds, profileRecommendations, profileSkills } from './profile-details.js';
@@ -47,8 +47,8 @@ export class PublicController {
     const user = await currentUser(request);
     const onboardingStatus = user ? (await db.query<{ status: string }>(
       'SELECT "onboardingStatus" AS status FROM "user" WHERE id=$1', [user.id])).rows[0]?.status : undefined;
-    return { demoMode, emailEnabled, inviteOnly, loginProviders, memberId: user?.id ?? null,
-      onboardingStatus };
+    return { demoMode, adminDemoMode, emailEnabled, inviteOnly, loginProviders, memberId: user?.id ?? null,
+      onboardingStatus, adminOnly:Boolean(user && isDemoAdmin(user)) };
   }
 
   @Get('jobs')

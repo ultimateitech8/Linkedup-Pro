@@ -1,3 +1,4 @@
+import { monitorOperation } from './platform-health.js';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { db } from './database.js';
@@ -460,7 +461,7 @@ export async function sendEventReminders() {
 }
 
 export function startEventReminders() {
-  const deliver = () => void sendEventReminders().catch((error: unknown) => {
+  const deliver = () => void monitorOperation('Event reminders','',sendEventReminders).catch((error: unknown) => {
     console.error('Event reminder delivery failed.', error instanceof Error ? error.message : '');
   });
   deliver();

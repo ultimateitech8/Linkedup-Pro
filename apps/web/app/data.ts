@@ -7,7 +7,7 @@ export type Person = {
   connection: 'connected' | 'sent' | 'received' | 'none';
   following?: boolean;
 };
-export type Me = Person & { email: string; connections: number; followers: number; followingCount: number; aiAvailable: boolean; isModerator: boolean; isPlatformAdmin: boolean; isLearningInstructor: boolean;
+export type Me = Person & { email: string; connections: number; followers: number; followingCount: number; aiAvailable: boolean; isModerator: boolean; isPlatformAdmin: boolean; isPlatformStaff: boolean; isLearningInstructor: boolean;
   twoFactorEnabled: boolean; publicProfile: boolean; publicSections: string[]; publicSlug: string | null; hasBanner: boolean; discoverableForHiring: boolean;
   joinedAt: string; profileUpdatedAt: string; emailVerified: boolean; onboardingStatus?: OnboardingStatus };
 export type CompanyBrand = { id: number; name: string; hasLogo: boolean; updatedAt: string };
@@ -35,7 +35,8 @@ export type Post = {
   saved: boolean; commentCount: number;
   comments: { id: number; name: string; body: string; image: string | null; hasMedia?: boolean; mediaType?: string | null }[];
 };
-export type Job = {
+export type JobPublication = { publicationStatus?:'published'|'pending'|'changes_requested'; publicationNote?:string | null };
+export type Job = JobPublication & {
   id: number; ownerId: string; title: string; company: string; location: string; workMode: string;
   companyId: number | null; companyVerified?: boolean; canManage: boolean;
   employmentType: string; salary: string; description: string; requiredSkills: string[]; responseDate?: string;
@@ -46,7 +47,8 @@ export type Job = {
 };
 export type Project = {
   id: number; title: string; contribution: string; url?: string; isPublic: boolean;
-  verifiedAt?: string; verifierId?: string; verifier?: string;
+  verifiedAt?: string; verifierId?: string; verifier?: string; hasCover?: boolean;
+  learningCourseId?: number | null; learningReviewer?: string | null; learningSkills?: string[];
 };
 export type Resume = { id: number; resumeUrl?: string | null; resumeFileName?: string | null };
 export type ScreeningAnswer = { question: string; answer: string };
@@ -65,7 +67,7 @@ export type Notification = { id: number; message: string; category: string; seen
   splitClueMatchId?: number | null; eventId?: number | null };
 export type Message = { id: number; sender: string; recipient: string; body: string; createdAt: string };
 export type LoginProvider = 'google' | 'apple';
-export type AccessOptions = { demoMode: boolean; emailEnabled: boolean; inviteOnly: boolean; loginProviders?: LoginProvider[] };
+export type AccessOptions = { demoMode: boolean; adminDemoMode?:boolean; emailEnabled: boolean; inviteOnly: boolean; loginProviders?: LoginProvider[] };
 export type Dashboard = AccessOptions & {
   me: Me; posts: Post[]; people: Person[]; jobs: Job[]; projects: Project[];
   applications: Application[]; hiring: Hiring[]; notifications: Notification[]; messages: Message[];
