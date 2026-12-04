@@ -2,12 +2,15 @@
 
 import Link from 'next/link';
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Archive, ArrowLeft, BellOff, CheckCheck, Clock, CornerUpRight, Download, Ellipsis, FileText, Info, Mail, MessageCircle, Mic, Paperclip, Pin, Plus, Reply, Search, Smile, Square, Users, X } from 'lucide-react';
+import { ArrowLeft, BellOff, BriefcaseBusiness, CheckCheck, Clock, CornerUpRight, Download, Ellipsis, FileText, Info, Mail, MessageCircle, Mic, Paperclip, Pin, Plus, Reply, Search, Smile, Square, Users, X } from 'lucide-react';
 import { InlineAiDraft } from './ai-draft';
 import { useApiMutation, useApiResource } from './api-resource';
 import { Avatar, Dialog } from './components';
+import { ChatActions, DeleteChatDialog } from './chat-actions';
 import { api, type Dashboard } from './data';
 import { attachmentSize, FollowUpReminder, InboxDetails, type InboxDetail } from './inbox-details';
+import { quoteAmount, requestLabels, serviceDate, serviceProgress, serviceRequestHref, type InboxServiceProject, type ServiceProjectCard } from './service-data';
+import { ProposalChangesForm } from './service-forms';
 
 const emojis = ['👍', '❤️', '🎉', '👏', '💡', '😊'];
 const collections = { focused: 'Focused', requests: 'Requests', archived: 'Archived' };
@@ -16,17 +19,18 @@ export type InboxTarget = { id: number } | { person: string; application?: numbe
 type Peer = { id: string; name: string; image: string | null; readThrough: number; typingUntil: string | null; online: boolean };
 type Thread = {
   id: number; title: string; isGroup: boolean; members: Peer[]; requestStatus: 'pending' | 'accepted' | 'declined';
-  requestSender: string | null; requestKind: 'connection' | 'inmail' | 'hiring'; archived: boolean; muted: boolean; connected: boolean;
-  pinnedAt: string | null; markedUnreadAt: string | null; followUpAt: string | null;
+  requestSender: string | null; requestKind: 'connection' | 'inmail' | 'hiring' | 'service'; archived: boolean; muted: boolean; connected: boolean;
+  serviceRequestId: number | null; serviceCanSend: boolean;
+  pinnedAt: string | null; markedUnreadAt: string | null; followUpAt: string | null; clearedThrough: number;
 };
 type Entry = Thread & { preview: string; unread: number; lastAt: string | null };
 type MessageReference = { id: number; sender: string; preview: string };
 type Message = {
   id: number; sender: string; body: string; createdAt: string; editedAt: string | null; deleted: boolean; forwarded: boolean;
   file: { name: string; mime: string; size?: number } | null; reactions: { emoji: string; member: string }[];
-  reply: MessageReference | null; pinnedAt: string | null;
+  reply: MessageReference | null; pinnedAt: string | null; projectCard: ServiceProjectCard | null;
 };
-type Conversation = Thread & { messages: Message[]; canSend: boolean; firstSent: boolean };
+type Conversation = Thread & { messages: Message[]; canSend: boolean; firstSent: boolean; serviceProject: InboxServiceProject | null };
 const titleFor = (thread: Thread, me: string) => thread.title || thread.members.find((peer) => peer.id !== me)?.name || 'Conversation';
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -113,6 +117,7 @@ export function Messages({ dashboard, target, revision, select }: {
                 <ConversationAvatar thread={thread} me={me} />
                 <span className="inbox-list-copy">
                   <span className="inbox-list-title"><strong>{titleFor(thread, me)}</strong>
+                    {thread.serviceRequestId && <BriefcaseBusiness size={14} aria-label="Service project" />}
                     {(thread.unread > 0 || thread.markedUnreadAt) && <span className="inbox-unread"><span className="sr-only">
                       {thread.unread > 0 ? `${thread.unread} unread` : 'Marked unread'}</span></span>}
                     {thread.pinnedAt && <Pin size={13} aria-label="Pinned chat" />}
@@ -130,6 +135,7 @@ export function Messages({ dashboard, target, revision, select }: {
         {target && <button className="inbox-back text-link" onClick={() => select()}><ArrowLeft size={17} /> All messages</button>}
         {current ? <InboxThread key={current} id={current} dashboard={dashboard} revision={revision} search={query}
           onMarkUnread={() => select()}
+          onDelete={() => { refresh(); requests.refresh(); select(); }}
           onChanged={refresh} onArchive={(archived) => changeView(archived ? 'archived' : 'focused')}
           onRequest={() => { requests.refresh(); setView('focused'); select(current); }} />
           : person ? <div className="inbox-help">{threadError ? <p className="form-error" role="alert">{threadError}</p> :
@@ -141,6 +147,39 @@ export function Messages({ dashboard, target, revision, select }: {
       setCompose(false); setView('focused'); setSearch(''); setQuery(''); refresh(); select(id);
     }} />}
   </div>;
+}
+
+function InboxProject({ project, changed }: { project: InboxServiceProject; changed: () => void }) {
+  const { save, busy, error } = useApiMutation();
+  const [changing, setChanging] = useState(false);
+  const quote = project.quote;
+  const label = project.changesRequested ? 'Changes requested'
+    : project.status === 'quoted' && project.role === 'provider' ? 'Proposal sent' : requestLabels[serviceProgress(project)];
+
+  async function decide(action: 'accept' | 'reject') {
+    const confirmation = action === 'reject' ? 'Reject this proposal and close the request?' : project.fromBrief || project.quoteGroupId
+      ? 'Accept this proposal and close the other requests for this project?' : 'Accept this proposal and create the project?';
+    if (!window.confirm(confirmation)) return;
+    if (await save(`services/requests/${project.id}/decision`, { action, ...(action === 'accept' ? { version: quote?.version } : {}) })) changed();
+  }
+
+  return <section className="inbox-project-bar" aria-label="Service project">
+    <div className="inbox-project-line"><span className="inbox-project-icon"><BriefcaseBusiness size={17} /></span>
+      <div><strong>{label}</strong>{quote && <small>{quoteAmount(quote)} · Delivery by {serviceDate(quote.delivery)}</small>}</div>
+      <Link className="text-link" href={serviceRequestHref(project.id)}>View Project</Link>
+    </div>
+    {quote && project.role === 'client' && project.status === 'quoted' && <div className="inbox-project-proposal">
+      <details><summary>Proposal scope</summary><p>{quote.scope}</p></details>
+      <div className="service-actions">
+        {project.canAccept && <button type="button" className="button primary compact" disabled={busy} onClick={() => void decide('accept')}>Accept proposal</button>}
+        {project.canAccept && <button type="button" className="button secondary compact" disabled={busy} onClick={() => setChanging(true)}>Request changes</button>}
+        <button type="button" className="button secondary compact" disabled={busy} onClick={() => void decide('reject')}>Reject proposal</button>
+      </div>
+    </div>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {changing && quote && <ProposalChangesForm requestId={project.id} version={quote.version} close={() => setChanging(false)}
+      saved={() => { setChanging(false); changed(); }} />}
+  </section>;
 }
 
 function NewConversation({ dashboard, close, open }: { dashboard: Dashboard; close: () => void; open: (id: number) => void }) {
@@ -181,9 +220,9 @@ function NewConversation({ dashboard, close, open }: { dashboard: Dashboard; clo
   </Dialog>;
 }
 
-function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged, onArchive, onRequest }: {
+function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged, onArchive, onRequest, onDelete }: {
   id: number; dashboard: Dashboard; revision: number; search: string; onChanged: () => void; onArchive: (archived: boolean) => void;
-  onRequest: () => void; onMarkUnread: () => void;
+  onRequest: () => void; onMarkUnread: () => void; onDelete: () => void;
 }) {
   const me = dashboard.me;
   const mutation = useApiMutation();
@@ -193,6 +232,7 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
   const [reply, setReply] = useState<MessageReference>();
   const [details, setDetails] = useState<'overview' | InboxDetail>();
   const [reminder, setReminder] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [historyAnchor, setHistoryAnchor] = useState<number>();
   const [jumpTarget, setJumpTarget] = useState<{ id: number }>();
   const [menu, setMenu] = useState<{ message: Message; kind: 'edit' | 'report' | 'forward' }>();
@@ -215,7 +255,8 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
   const messages = data?.messages ?? [];
   const lastId = messages.at(-1)?.id;
   const lastSender = messages.at(-1)?.sender;
-  const all = historicalMessages ?? (activeQuery ? messages : [...older,...messages]);
+  const all = (historicalMessages ?? (activeQuery ? messages : [...older,...messages]))
+    .filter((message) => message.id > (data?.clearedThrough ?? 0));
   const markedUnreadAt = data?.markedUnreadAt;
   const hasThread = Boolean(data);
   const detailsOpen = Boolean(details);
@@ -342,7 +383,7 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
           <div className="thread-heading-name"><h2>{title}</h2>
             <small>{!data.isGroup && other?.online && <span className="inbox-online" aria-hidden="true" />}
               {data.isGroup ? `${data.members.length} members` : other?.online ? 'Online' : 'Offline'}
-              {data.requestKind !== 'connection' && ` · ${data.requestKind === 'inmail' ? 'InMail' : 'Hiring'}`}</small></div>
+              {data.requestKind !== 'connection' && ` · ${data.requestKind === 'inmail' ? 'InMail' : data.requestKind === 'service' ? 'Project chat' : 'Hiring'}`}</small></div>
           <Info className="thread-details-icon" size={17} aria-hidden="true" />
           <button ref={detailsTrigger} type="button" className="thread-details-trigger" title="Shared in this chat"
             aria-label={`Shared in this chat with ${title}`} aria-expanded={detailsOpen} aria-controls={detailsOpen ? detailsId : undefined}
@@ -350,8 +391,8 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
         </div>
         {!data.isGroup && other && <Link className="button secondary compact inbox-profile-link"
           href={`/members/${encodeURIComponent(other.id)}`}>View profile</Link>}
-        <details className="post-menu thread-actions"><summary className="icon-btn" aria-label="Conversation settings"><Ellipsis size={20} /></summary>
-          <div className="menu-panel">
+        <ChatActions archived={data.archived} muted={data.muted} disabled={mutation.busy}
+          change={(fields) => void settings(fields)} remove={() => setConfirmDelete(true)}>
             {data.isGroup && <p className="inbox-group-members">{data.members.map((member) => member.name).join(', ')}</p>}
             <button disabled={mutation.busy} onClick={(event) => {
               event.currentTarget.closest('details')?.removeAttribute('open'); void settings({ pinned: !data.pinnedAt });
@@ -365,10 +406,9 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
               <Pin size={16} /> Pinned messages</button>
             <button onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); setDetails('files'); }}>
               <Paperclip size={16} /> Shared files and links</button>
-            <button onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); void settings({ muted: !data.muted }); }}><BellOff size={16} /> {data.muted ? 'Unmute' : 'Mute'} conversation</button>
-            <button onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); void settings({ archived: !data.archived }); }}><Archive size={16} /> {data.archived ? 'Move to Focused' : 'Archive'} conversation</button>
-          </div></details>
+        </ChatActions>
       </header>
+      {data.serviceProject && <InboxProject project={data.serviceProject} changed={() => { refresh(); onChanged(); }} />}
       {historyAnchor ? <div className="thread-context">
         {history.snapshot && 'error' in history.snapshot ? <span role="alert">{history.snapshot.error}</span> :
           <span>{historicalMessages ? 'Earlier messages' : 'Opening message…'}</span>}
@@ -418,7 +458,8 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
         <button className="button secondary compact" onClick={() => void settings({ request: 'declined' })} disabled={mutation.busy}>Decline</button>
       </div> : <p className="muted inbox-help">{data.firstSent ? 'Waiting for the recipient to accept your request.' : 'Introduce yourself with a text message.'}</p>)}
       {data.requestStatus==='declined' && <p className="muted inbox-help">This message request was declined.</p>}
-      {!pending && data.requestStatus==='accepted' && !data.canSend && <p className="muted inbox-help">Reconnect to send another message.</p>}
+      {!pending && data.requestStatus==='accepted' && !data.canSend && <p className="muted inbox-help">
+        {data.serviceRequestId ? 'This project conversation is closed.' : 'Reconnect to send another message.'}</p>}
       {data.canSend && <MessageComposer endpoint={endpoint} allowFiles={!pending} ai={me.aiAvailable} onTyping={typing}
         reply={reply} replyName={reply && senderName(reply.sender)} cancelReply={() => setReply(undefined)}
         sent={() => { setReply(undefined); backToLatest(); refresh(); onChanged(); }} />}
@@ -429,6 +470,9 @@ function InboxThread({ id, dashboard, revision, search, onMarkUnread, onChanged,
     </div>
     {details && <InboxDetails id={detailsId} endpoint={endpoint} initialSection={details === 'overview' ? undefined : details}
       name={title} avatar={<ConversationAvatar thread={data} me={me.id} />} revision={revision} close={closeDetails} jump={jump} />}
+    {confirmDelete && <DeleteChatDialog threadId={id} close={() => setConfirmDelete(false)} deleted={() => {
+      setConfirmDelete(false); onDelete();
+    }} />}
   </div>;
 }
 
@@ -483,6 +527,13 @@ function MessageItem({ message, mine, data, me, showAvatar, replyName, highlight
           <strong>{replyName}</strong><span>{quoted.preview}</span>
         </button>}
         {message.body && <p>{message.body}</p>}
+        {message.projectCard && <div className="inbox-project-card">
+          <div className="inbox-project-card-heading"><span className="inbox-project-icon"><BriefcaseBusiness size={19} /></span>
+            <div><small>{message.projectCard.proposal ? 'Project proposal' : 'Project request'}</small><strong>{message.projectCard.service}</strong></div></div>
+          {message.projectCard.title !== message.projectCard.service && <span>{message.projectCard.title}</span>}
+          <time dateTime={message.projectCard.createdAt}>{fullDate.format(new Date(message.projectCard.createdAt))} · {shortTime.format(new Date(message.projectCard.createdAt))}</time>
+          <Link className="button secondary compact" href={serviceRequestHref(message.projectCard.id)}>View Project</Link>
+        </div>}
         {message.file && (message.file.mime.startsWith('image/') ? <a href={attachment} target="_blank" rel="noreferrer"><img className="message-image" src={attachment} alt={message.file.name} /></a>
           : message.file.mime.startsWith('audio/') ? <audio controls preload="metadata" src={attachment} aria-label={message.file.name} />
           : <a className="message-document" href={attachment} download aria-label={`Download ${message.file.name}`}>
@@ -514,10 +565,10 @@ function MessageItem({ message, mine, data, me, showAvatar, replyName, highlight
             dismissActions();
             void update({ emoji: myReaction===emoji ? null : emoji },'PATCH');
           }}>{emoji}</button>)}</div>
-        {mine && <button onClick={() => { dismissActions(); open('edit'); }}>Edit message</button>}
-        {data.requestStatus==='accepted' && <button onClick={() => { dismissActions(); open('forward'); }}>Forward message</button>}
+        {mine && !message.projectCard && <button onClick={() => { dismissActions(); open('edit'); }}>Edit message</button>}
+        {data.requestStatus==='accepted' && !message.projectCard && <button onClick={() => { dismissActions(); open('forward'); }}>Forward message</button>}
         {!mine && <button onClick={() => { dismissActions(); open('report'); }}>Report message</button>}
-        {mine && <button onClick={() => {
+        {mine && !message.projectCard && <button onClick={() => {
           if (window.confirm('Delete this message for everyone in the conversation?')) {
             dismissActions(); void update({},'DELETE');
           }
@@ -670,7 +721,7 @@ function MessageDialog({ message, kind, thread, me, close, changed }: {
   const mutation = useApiMutation();
   const { snapshot } = useApiResource<Entry[]>(kind==='forward' ? 'inbox?view=focused' : null);
   const choices = snapshot && 'data' in snapshot ? snapshot.data.filter((entry) => entry.id!==thread && entry.requestStatus==='accepted'
-    && (entry.isGroup || entry.requestKind!=='connection' || entry.connected)) : [];
+    && (entry.serviceRequestId ? entry.serviceCanSend : entry.isGroup || entry.requestKind!=='connection' || entry.connected)) : [];
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);

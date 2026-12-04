@@ -283,6 +283,11 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
       return next;
     });
   };
+  const chooseSearchPerson = (id: string) => {
+    sendAnalyticsEvent('search', { query: query.slice(0, 240), results: [id] });
+    rememberSearch(search);
+    clearSearch();
+  };
   const clearSearchHistory = () => {
     setSearchHistory([]);
     if (memberId) window.localStorage.removeItem(`linkedup-search-history:${memberId}`);
@@ -304,7 +309,7 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
         showPerson={showPerson} showReport={(id) => show({ kind: 'report', id })} />}
       {section === 'publications' && <PublicationsView key={profile.id} dashboard={dashboard} action={action} />}
       {section === 'learning' && <LearningView key={profile.id} member={profile} />}
-      {section === 'services' && <ServicesView key={profile.id} revision={dashboard.notifications.find((notice) => notice.serviceRequestId)?.id} />}
+      {section === 'services' && <ServicesView key={profile.id} requesterId={profile.id} requesterName={profile.name} revision={(dashboard.notifications.find((notice) => notice.serviceRequestId)?.id ?? 0) + inboxRevision} />}
       {section === 'sales' && <SalesView key={profile.id} showPerson={showPerson} message={openMessages}
         revision={dashboard.notifications.find((notice) => notice.category === 'Sales')?.id} />}
       {section === 'advertising' && <AdvertisingView key={profile.id} />}
@@ -344,10 +349,11 @@ export default function DashboardPage({ children }: { children: ReactNode }) {
           {search ? <button className="icon-btn clear-search" aria-label="Clear search" onClick={clearSearch}><X size={16} /></button> :
             <kbd><Command size={12} /> K</kbd>}
           {searchOpen && query && <div className="menu-panel search-panel">
-            {searchPeople.map((person) => <ProfilePreview person={person} action={action} className="search-profile-preview" key={person.id}>
+            {searchPeople.map((person) => <ProfilePreview person={person} action={action} className="search-profile-preview" key={person.id}
+              profileHref={person.id === profile.id ? '/profile' : undefined} onOpenProfile={() => chooseSearchPerson(person.id)}>
               <button onClick={() => {
-                sendAnalyticsEvent('search', { query: query.slice(0, 240), results: [person.id] });
-                rememberSearch(search); clearSearch(); showPerson(person.id);
+                chooseSearchPerson(person.id);
+                showPerson(person.id);
               }}><Avatar person={person} size={29} /><span><strong>{person.name}</strong><small>{person.headline}</small></span></button>
             </ProfilePreview>)}
             {searchJobs.map((job) => <button key={job.id} onClick={() => { rememberSearch(search); clearSearch(); show({ kind: 'job', id: job.id }); }}>

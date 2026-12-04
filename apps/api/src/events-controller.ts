@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Patch, Post, Req, Res, StreamableFile, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, Res, StreamableFile, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -6,7 +6,8 @@ import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { appOrigin } from './database.js';
 import {
   changeAttendance, createEvent, editEvent, eventCover, hostEvent, inviteToEvent,
-  listEvents, moderateEventDiscussion, startEventDiscussion, viewEvent
+  listEvents, moderateEventDiscussion, publishEventAnnouncement, removeEventProgramItem, saveEvent,
+  setEventReminder, startEventDiscussion, submitEventFeedback, viewEvent, writeEventAgendaItem, writeEventSpeaker
 } from './events.js';
 import { coverMaxBytes, validateCover, type CoverUpload } from './publication-cover.js';
 
@@ -16,6 +17,15 @@ const eventFields = z.object({
   format: z.enum(['online', 'in-person']), startsAt: z.iso.datetime({ offset: true }), endsAt: z.iso.datetime({ offset: true }),
   venue: field(220).optional(), meetingUrl: z.url({ protocol: /^https$/ }).max(2048).optional()
 });
+const speakerFields = z.object({ name: field(100), headline: z.string().trim().max(160).default(''), bio: z.string().trim().max(1000).default('') });
+const agendaFields = z.object({
+  title: field(140), description: z.string().trim().max(1000).default(''), speakerId: positiveId.optional(),
+  startsAt: z.iso.datetime({ offset: true }), endsAt: z.iso.datetime({ offset: true })
+});
+const inviteFields = z.union([
+  z.strictObject({ memberId: field(128) }), z.strictObject({ memberIds: z.array(field(128)).min(1).max(50) }),
+  z.strictObject({ groupId: positiveId }), z.strictObject({ companyId: positiveId })
+]);
 type EventFiles = { coverImage?: CoverUpload[] };
 const eventMedia = FileFieldsInterceptor([{ name: 'coverImage', maxCount: 1 }], {
   limits: { fileSize: coverMaxBytes + 1, fieldSize: 16_000, fields: 8, files: 1, parts: 10 }
@@ -47,8 +57,8 @@ function foldLine(line: string) {
 @Controller('api/events')
 export class EventsController {
   @Get()
-  async list(@Req() request: Request) {
-    return listEvents((await requireUser(request)).id);
+  async list(@Req() request: Request, @Query('view') view?: string) {
+    return listEvents((await requireUser(request)).id, view === 'saved');
   }
 
   @Post()
@@ -92,8 +102,69 @@ export class EventsController {
   @Post(':id/invites')
   async invite(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const member = await requireUser(request);
-    const { memberId } = read(z.object({ memberId: field(128) }), body);
-    await inviteToEvent(member, read(positiveId, id), memberId);
+    const audience = read(inviteFields, body);
+    return { ok: true, ...await inviteToEvent(member, read(positiveId, id), 'memberId' in audience ? { memberIds: [audience.memberId] } : audience) };
+  }
+
+  @Post(':id/save')
+  async bookmark(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const member = await requireUser(request);
+    const { saved } = read(z.object({ saved: z.boolean() }), body);
+    await saveEvent(member.id, read(positiveId, id), saved);
+    return { ok: true };
+  }
+
+  @Post(':id/reminder')
+  async reminder(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const member = await requireUser(request);
+    const { minutes } = read(z.object({ minutes: z.literal([15, 60, 1440]).nullable() }), body);
+    await setEventReminder(member.id, read(positiveId, id), minutes);
+    return { ok: true };
+  }
+
+  @Post(':id/speakers')
+  async addSpeaker(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    return writeEventSpeaker((await requireUser(request)).id, read(positiveId, id), read(speakerFields, body));
+  }
+
+  @Patch(':id/speakers/:item')
+  async changeSpeaker(@Req() request: Request, @Param('id') id: string, @Param('item') item: string, @Body() body: unknown) {
+    return writeEventSpeaker((await requireUser(request)).id, read(positiveId, id), read(speakerFields, body), read(positiveId, item));
+  }
+
+  @Delete(':id/speakers/:item')
+  async deleteSpeaker(@Req() request: Request, @Param('id') id: string, @Param('item') item: string) {
+    await removeEventProgramItem((await requireUser(request)).id, read(positiveId, id), read(positiveId, item), 'speaker');
+    return { ok: true };
+  }
+
+  @Post(':id/agenda')
+  async addAgendaItem(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    return writeEventAgendaItem((await requireUser(request)).id, read(positiveId, id), read(agendaFields, body));
+  }
+
+  @Patch(':id/agenda/:item')
+  async changeAgendaItem(@Req() request: Request, @Param('id') id: string, @Param('item') item: string, @Body() body: unknown) {
+    return writeEventAgendaItem((await requireUser(request)).id, read(positiveId, id), read(agendaFields, body), read(positiveId, item));
+  }
+
+  @Delete(':id/agenda/:item')
+  async deleteAgendaItem(@Req() request: Request, @Param('id') id: string, @Param('item') item: string) {
+    await removeEventProgramItem((await requireUser(request)).id, read(positiveId, id), read(positiveId, item), 'agenda');
+    return { ok: true };
+  }
+
+  @Post(':id/announcements')
+  async announce(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const { body: message } = read(z.object({ body: field(2000) }), body);
+    await publishEventAnnouncement((await requireUser(request)).id, read(positiveId, id), message);
+    return { ok: true };
+  }
+
+  @Post(':id/feedback')
+  async feedback(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
+    const { rating, comment } = read(z.object({ rating: z.number().int().min(1).max(5), comment: z.string().trim().max(1000).default('') }), body);
+    await submitEventFeedback((await requireUser(request)).id, read(positiveId, id), rating, comment);
     return { ok: true };
   }
 

@@ -130,7 +130,7 @@ export function Home({ dashboard, action, show, go, showPerson }: Props) {
           {search.data.next !== null && <Link className="button secondary" href={`/feed?q=${encodeURIComponent(route.q)}&offset=${search.data.next}`}>Next</Link>}
         </div>}
       </div>
-      <HomeAside dashboard={dashboard} go={go} showJob={(job) => show({ kind: 'job', id: job.id })} showPerson={showPerson} action={action} />
+      <HomeAside dashboard={dashboard} />
     </div>
     {scheduled && <ScheduledFeed close={() => setScheduled(false)} revision={dashboard.notifications[0]?.id} />}
   </>;

@@ -1,6 +1,6 @@
 import { auth, db, demoEmail, demoPassword } from './database.js';
 import { seedLearning } from './learning-seed.js';
-import { seedServices } from './service-seed.js';
+import { seedServiceDiscovery, seedServices } from './service-seed.js';
 import { seedWorkspace } from './workspace-seed.js';
 
 const people = [
@@ -375,6 +375,37 @@ export async function seed() {
     }
     const workspaceMarker = await client.query('INSERT INTO demo_seed VALUES (12) ON CONFLICT DO NOTHING RETURNING id');
     if (workspaceMarker.rowCount) await seedWorkspace(client, { alex, maya, jordan, priya, daniel });
+    const eventProgramMarker = await client.query('INSERT INTO demo_seed VALUES (13) ON CONFLICT DO NOTHING RETURNING id');
+    if (eventProgramMarker.rowCount) {
+      const programs = [
+        { host: maya, title: 'Design Systems Live', speaker: 'Maya Chen', headline: 'Design Lead at Studio North',
+          bio: 'Maya helps product teams build and maintain shared design systems.',
+          sessions: ['Component contribution and review', 'Measuring design-system adoption'],
+          update: 'Bring one example of a component your team maintains. We’ll use examples to compare contribution workflows.' },
+        { host: jordan, title: 'Product teams meetup', speaker: 'Jordan Lee', headline: 'Founder at Forma',
+          bio: 'Jordan works with small teams to make planning and experimentation easier.',
+          sessions: ['Welcome and introductions', 'Comparing experiment review practices'],
+          update: 'If you can, bring a recent experiment you’d like to discuss with a small group.' }
+      ];
+      for (const program of programs) {
+        const { rows: [event] } = await client.query<{ id: number }>(`SELECT id FROM professional_events
+          WHERE host_id=$1 AND title=$2 AND cancelled_at IS NULL ORDER BY id LIMIT 1`, [program.host, program.title]);
+        if (!event) continue;
+        await client.query(`WITH speaker AS (
+          INSERT INTO event_speakers(event_id,name,headline,bio)
+          SELECT $1,$2,$3,$4 WHERE NOT EXISTS (SELECT 1 FROM event_speakers WHERE event_id=$1) RETURNING id
+        ) INSERT INTO event_agenda_items(event_id,speaker_id,title,starts_at,ends_at)
+          SELECT e.id,speaker.id,session.title,e.starts_at + (e.ends_at-e.starts_at) * ((session.position-1)/2.0),
+            e.starts_at + (e.ends_at-e.starts_at) * (session.position/2.0)
+          FROM professional_events e CROSS JOIN speaker CROSS JOIN unnest($5::text[]) WITH ORDINALITY AS session(title,position)
+          WHERE e.id=$1 AND NOT EXISTS (SELECT 1 FROM event_agenda_items WHERE event_id=$1)`,
+        [event.id, program.speaker, program.headline, program.bio, program.sessions]);
+        await client.query(`INSERT INTO event_announcements(event_id,body) SELECT $1,$2
+          WHERE NOT EXISTS (SELECT 1 FROM event_announcements WHERE event_id=$1)`, [event.id, program.update]);
+      }
+    }
+    const serviceDiscoveryMarker = await client.query('INSERT INTO demo_seed VALUES (14) ON CONFLICT DO NOTHING RETURNING id');
+    if (serviceDiscoveryMarker.rowCount) await seedServiceDiscovery(client, { alex, maya, jordan, daniel });
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

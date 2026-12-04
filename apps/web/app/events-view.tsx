@@ -2,9 +2,10 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, CalendarDays, Check, Clock3, Download, ImagePlus, Link2, Mail, MapPin, MessageCircle, Monitor, Plus, Search, Send, Share2, Sparkles, UsersRound, Video } from 'lucide-react';
+import { ArrowLeft, Bell, Bookmark, CalendarDays, Check, Clock3, Download, ImagePlus, Link2, LogOut, Mail, MapPin, MessageCircle, Monitor, Plus, Search, Send, Share2, Sparkles, UsersRound, Video } from 'lucide-react';
 import { Avatar, Dialog, Empty, FeedPost } from './components';
 import { api, type Action, type Dashboard, type Person, type Post } from './data';
+import { EventAttendees, EventManagement, EventOverview, eventDate, type EventAttendee, type EventProgram } from './event-program';
 import { ReportAction } from './platform-report';
 import { FilterTabs } from './views';
 
@@ -15,23 +16,21 @@ type EventInfo = {
   host: Pick<Person, 'id' | 'name' | 'image' | 'headline'>;
   isHost: boolean; ended: boolean; cancelled: boolean; live: boolean;
   registration: 'none' | 'invited' | 'registered' | 'declined'; checkedInAt: string | null; registeredCount: number; hasCover: boolean;
+  saved: boolean;
 };
-type EventDetail = {
+type EventDetail = EventProgram & {
   event: EventInfo & { canEdit: boolean; canStartLive: boolean; canEndLive: boolean };
   meetingUrl: string | null; canCheckIn: boolean;
   analytics: { invitedCount: number; registeredCount: number; checkedInCount: number } | null;
-  attendees: (Pick<Person, 'id' | 'name' | 'image' | 'headline'> & { checkedInAt: string | null })[];
-  posts: Post[]; invitees: { id: string; name: string }[];
+  attendees: EventAttendee[];
+  posts: Post[];
+  canSetReminder: boolean; reminderMinutes: number | null;
   hidden: { id: number; topic: string; body: string; author: string }[];
 };
 type Modal = 'create' | 'edit' | 'discussion';
-const directoryTabs = ['Upcoming', 'My events', 'Invitations'];
-
-function eventDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
-  }).format(new Date(value));
-}
+const directoryLinks = { Upcoming: '/events', 'My events': '/events?tab=mine', Invitations: '/events?tab=invitations', Saved: '/events?tab=saved' };
+const directoryTabs = Object.keys(directoryLinks);
+const directoryByParam = new Map([['mine', 'My events'], ['invitations', 'Invitations'], ['saved', 'Saved']]);
 
 function localInput(value?: string) {
   if (!value) return '';
@@ -60,7 +59,20 @@ function EventFormatLabel({ event }: { event: EventInfo }) {
   return event.format === 'online' ? <span><Video size={16} /> Online</span> : <span><MapPin size={16} /> {event.venue}</span>;
 }
 
-function EventCard({ event, open, share }: { event: EventInfo; open: (id: number) => void; share: (event: EventInfo) => void }) {
+function LeaveEventButton({ event, leave, busy, compact }: {
+  event: EventInfo; leave: (event: EventInfo) => void; busy: boolean; compact?: boolean;
+}) {
+  if (event.isHost || event.cancelled || event.ended || event.registration !== 'registered') return null;
+  return <button type="button" className={`button secondary event-leave-button${compact ? ' compact' : ''}`} disabled={busy}
+    aria-label={`Leave event ${event.title}`} onClick={() => leave(event)}><LogOut size={16} /> Leave event</button>;
+}
+
+type EventCardProps = {
+  event: EventInfo; open: (id: number) => void; share: (event: EventInfo) => void;
+  leave: (event: EventInfo) => void; busy: boolean;
+};
+
+function EventCard({ event, open, share, leave, busy }: EventCardProps) {
   return <article className="card event-card">
     {event.hasCover && <button type="button" className="event-card-cover" onClick={() => open(event.id)} aria-label={`View ${event.title}`}>
       <img src={`/api/events/${event.id}/cover`} alt="" loading="lazy" />
@@ -75,13 +87,13 @@ function EventCard({ event, open, share }: { event: EventInfo; open: (id: number
     <div className="event-card-footer"><span className="event-host"><Avatar person={event.host} size={28} />{event.host.name}</span>
       <div className="event-card-footer-actions"><button type="button" className="icon-btn event-share-trigger" aria-label={`Share ${event.title}`}
         title="Share event" onClick={() => share(event)}><Share2 size={18} /></button>
-        <button className="button secondary compact" onClick={() => open(event.id)}>View event<span className="sr-only"> {event.title}</span></button></div>
+        <button className="button secondary compact" onClick={() => open(event.id)}>View event<span className="sr-only"> {event.title}</span></button>
+        <LeaveEventButton event={event} leave={leave} busy={busy} compact /></div>
     </div>
   </article>;
 }
 
-function FeaturedEvent({ event, open, share, register, busy }: { event: EventInfo; open: (id: number) => void;
-  share: (event: EventInfo) => void; register: (event: EventInfo) => void; busy: boolean }) {
+function FeaturedEvent({ event, open, share, register, leave, busy }: EventCardProps & { register: (event: EventInfo) => void }) {
   const joined = event.isHost || event.registration === 'registered';
   return <article className="card event-featured-card">
     <button type="button" className={`event-featured-media${event.hasCover ? '' : ' empty'}`} onClick={() => open(event.id)} aria-label={`View ${event.title}`}>
@@ -99,6 +111,7 @@ function FeaturedEvent({ event, open, share, register, busy }: { event: EventInf
         <button type="button" className="button secondary" onClick={() => open(event.id)}>View event</button>
         {!joined && !event.cancelled && !event.ended && <button type="button" className="button primary" disabled={busy} onClick={() => register(event)}>
           {event.registration === 'invited' ? 'Accept invitation' : 'Register'}</button>}
+        <LeaveEventButton event={event} leave={leave} busy={busy} />
       </div></div>
     </div>
   </article>;
@@ -144,15 +157,16 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
   const router = useRouter();
   const params = useSearchParams();
   const [detail, setDetail] = useState<EventDetail | null>(null);
-  const directory = params.get('tab') === 'mine' ? 'My events' : params.get('tab') === 'invitations' ? 'Invitations' : 'Upcoming';
-  const [tab, setTab] = useState('Discussions');
+  const directory = directoryByParam.get(params.get('tab') ?? '') ?? 'Upcoming';
+  const savedDirectory = directory === 'Saved' && id === null;
+  const [savedEvents, setSavedEvents] = useState<EventInfo[] | null>(null);
+  const [tab, setTab] = useState('Overview');
   const [query, setQuery] = useState('');
   const [formatFilter, setFormatFilter] = useState('all');
   const [timeFilter,setTimeFilter] = useState<'all'|'week'>('all');
   const [modal, setModal] = useState<Modal | null>(null);
   const [formFormat, setFormFormat] = useState<EventFormat>('online');
   const [coverPreview,setCoverPreview] = useState('');
-  const [invitee, setInvitee] = useState('');
   const [error, setError] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [shareEvent,setShareEvent] = useState<EventInfo | null>(null);
@@ -164,21 +178,22 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
 
   const load = useCallback(async (eventId: number | null, signal?: AbortSignal) => {
     try {
-      const [list, data] = await Promise.all([
+      const [list, data, saved] = await Promise.all([
         api<EventInfo[]>('events', { signal }),
-        eventId ? api<EventDetail>(`events/${eventId}`, { signal }) : null
+        eventId ? api<EventDetail>(`events/${eventId}`, { signal }) : null,
+        savedDirectory ? api<EventInfo[]>('events?view=saved', { signal }) : null
       ]);
       if (signal?.aborted) return;
       setEvents(list);
       setDetail(data);
+      setSavedEvents(saved);
       setError('');
     } catch (failure) {
       if (!signal?.aborted) setError((failure as Error).message);
     }
-  }, []);
+  }, [savedDirectory]);
   useEffect(() => {
-    setTab('Discussions');
-    setInvitee('');
+    setTab('Overview');
     setModal(null);
     setShareEvent(null);
   }, [id]);
@@ -191,7 +206,7 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
 
   const event = detail?.event.id === id ? detail.event : null;
   const queryText = query.trim().toLowerCase();
-  const shown = events?.filter((item) => {
+  const shown = (savedDirectory ? savedEvents : events)?.filter((item) => {
     if (directory === 'Upcoming' && (item.cancelled || item.ended)) return false;
     if (directory === 'My events' && !item.isHost && item.registration !== 'registered') return false;
     if (directory === 'Invitations' && (item.registration !== 'invited' || item.cancelled || item.ended)) return false;
@@ -228,6 +243,11 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     setBusy(true);
     try { return await refreshAfter(path, fields, notice); }
     finally { setBusy(false); }
+  }
+
+  function leave(selected: EventInfo) {
+    if (busy || !window.confirm(`Leave “${selected.title}”? This will cancel your registration.`)) return;
+    void run(`events/${selected.id}/registration`, { action: 'withdraw' }, 'You left the event');
   }
 
   async function save(eventForm: FormEvent<HTMLFormElement>) {
@@ -304,7 +324,8 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
     const registered = event.registration === 'registered';
     const participant = registered || event.isHost;
     const available = !event.cancelled && !event.ended;
-    const tabs = event.isHost ? ['Discussions', 'Attendees', 'Manage'] : ['Discussions', 'Attendees'];
+    const tabs = event.isHost ? ['Overview', 'Discussions', 'Attendees', 'Manage'] : ['Overview', 'Discussions', 'Attendees'];
+    const currentTab = tabs.includes(tab) ? tab : 'Overview';
     const registration = (decision: string, notice: string) => run(`events/${id}/registration`, { action: decision }, notice);
     const host = (decision: string, notice: string) => run(`events/${id}/host`, { action: decision }, notice);
     content = <>
@@ -324,8 +345,7 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
             onClick={() => void registration('register', 'Registration confirmed')}>{event.registration === 'invited' ? 'Accept invitation' : 'Register'}</button>}
           {available && event.registration === 'invited' && <button className="button secondary" disabled={busy}
             onClick={() => void registration('decline', 'Invitation declined')}>Decline invitation</button>}
-          {available && registered && !event.checkedInAt && <button className="button secondary" disabled={busy}
-            onClick={() => void registration('withdraw', 'Registration cancelled')}>Cancel registration</button>}
+          <LeaveEventButton event={event} leave={leave} busy={busy} />
           {available && detail.meetingUrl && <a className="button primary" href={detail.meetingUrl} target="_blank" rel="noreferrer"
             onClick={() => { if (detail.canCheckIn && !event.checkedInAt) void registration('check-in', 'Checked in'); }}>
             <Video size={18} /> {event.live ? 'Join live session' : 'Open meeting link'}</a>}
@@ -333,17 +353,25 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
             <button className="button primary" disabled={busy} onClick={() => void registration('check-in', 'Checked in')}><Check size={17} /> Check in</button>}
           {event.checkedInAt && <span className="status green"><Check size={15} /> Checked in</span>}
           {available && <a className="button secondary" href={`/api/events/${id}/calendar`} download><Download size={17} /> Add to calendar</a>}
+          <button type="button" className={`button secondary${event.saved ? ' event-save-active' : ''}`} disabled={busy}
+            onClick={() => void run(`events/${id}/save`, { saved: !event.saved }, event.saved ? 'Event removed from saved' : 'Event saved')}>
+            <Bookmark size={17} fill={event.saved ? 'currentColor' : 'none'} /> {event.saved ? 'Unsave event' : 'Save event'}</button>
           <button className="button secondary" onClick={() => openShare(event)}><Share2 size={17} /> Share event</button>
           {!event.isHost && <ReportAction label="Report event" path={`reports/event/${event.id}`} />}
         </div>
+        {detail.canSetReminder && <label className="event-reminder"><Bell size={17} /><span>Remind me</span>
+          <select value={detail.reminderMinutes ?? ''} disabled={busy} onChange={(change) => {
+            const minutes = change.target.value ? Number(change.target.value) : null;
+            void run(`events/${id}/reminder`, { minutes }, minutes ? 'Event reminder updated' : 'Event reminder turned off');
+          }}><option value="">Off</option><option value="15">15 minutes before</option><option value="60">1 hour before</option>
+            <option value="1440">1 day before</option></select></label>}
         {registered && available && event.format === 'online' && !detail.meetingUrl && !event.checkedInAt &&
           <p className="field-hint event-share-notice">The meeting link opens 15 minutes before the scheduled start, or when the host goes live.</p>}
       </section>
-      {participant ? <>
-        <FilterTabs values={tabs} current={tabs.includes(tab) ? tab : 'Discussions'} change={(next) => {
-          setTab(next); if (next !== tab) void load(id);
-        }} />
-        {(tab === 'Discussions' || !tabs.includes(tab)) && <>
+      {participant && <FilterTabs values={tabs} current={currentTab} change={setTab} />}
+      {(!participant || currentTab === 'Overview') && <EventOverview key={id} detail={detail} registered={registered} action={refreshAfter} />}
+      {participant && <>
+        {currentTab === 'Discussions' && <>
           <div className="section-heading group-section-heading"><h2>Discussions</h2>
             {!event.cancelled && <button className="button primary compact" onClick={() => show('discussion')}><Plus size={17} /> Start a discussion</button>}</div>
           {detail.posts.length ? <div className="post-stack">{detail.posts.map((post) => <FeedPost key={post.id}
@@ -351,13 +379,9 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
             hideDiscussion={event.isHost ? (postId) => { if (!busy) void run(`events/${id}/posts/${postId}`, { action: 'hide' }, 'Discussion hidden'); } : undefined} />)}</div> :
             <Empty title="No discussions yet" />}
         </>}
-        {tab === 'Attendees' && <section className="card content-card"><h2>Attendees</h2>
-          {detail.attendees.length ? detail.attendees.map((person) => <div className="group-person-row" key={person.id}>
-            <div className="group-person-summary"><Avatar person={person} size={38} /><div><strong>{person.name}</strong><small>{person.headline}</small></div></div>
-            {event.isHost && person.checkedInAt && <span className="status green">Checked in</span>}
-          </div>) : <p className="muted">No registrations yet.</p>}
-        </section>}
-        {tab === 'Manage' && event.isHost && detail.analytics && <div className="column-stack">
+        {currentTab === 'Attendees' && <EventAttendees key={id} people={detail.attendees} viewer={dashboard.me.id} isHost={event.isHost}
+          showPerson={showPerson} action={refreshAfter} />}
+        {currentTab === 'Manage' && event.isHost && detail.analytics && <div className="column-stack">
           <section className="card content-card"><h2>Event activity</h2><dl className="event-metrics">
             <div><dt>Registered</dt><dd>{detail.analytics.registeredCount}</dd></div>
             <div><dt>Invitations pending</dt><dd>{detail.analytics.invitedCount}</dd></div>
@@ -375,16 +399,7 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
               }}>Cancel event</button>}
             </div>
           </section>}
-          {available && <section className="card content-card"><h2>Invite a connection</h2>
-            {detail.invitees.length ? <form className="group-invite" onSubmit={async (form) => {
-              form.preventDefault();
-              if (await run(`events/${id}/invites`, { memberId: invitee }, 'Invitation sent')) setInvitee('');
-            }}><select aria-label="Choose a connection" value={invitee} onChange={(change) => setInvitee(change.target.value)} required>
-              <option value="">Choose a connection</option>
-              {detail.invitees.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}
-            </select><button className="button primary" disabled={busy || !invitee}>Send invitation</button></form> :
-              <p className="muted">No connections are available to invite.</p>}
-          </section>}
+          <EventManagement key={id} detail={detail} available={available} action={refreshAfter} refresh={() => load(id)} />
           <section className="card content-card"><h2>Hidden discussions</h2>
             {detail.hidden.length ? detail.hidden.map((post) => <div className="group-hidden-row" key={post.id}><div>
               <h3>{post.topic}</h3><p className="muted">{post.author}</p><p className="review-excerpt">{post.body}</p></div>
@@ -393,22 +408,21 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
               )}>Restore</button></div>) : <p className="muted">No hidden discussions.</p>}
           </section>
         </div>}
-      </> : <Empty title={available ? 'Join the event to participate' : 'This event is closed'}>
-        {available ? 'Register to see the attendee list and join the discussion.' : undefined}</Empty>}
+      </>}
     </>;
-  } else if (id || !events) {
+  } else if (id || !events || (savedDirectory && !savedEvents)) {
     content = <p className="muted" role="status">Loading events…</p>;
   } else {
-    const ordered = [...(shown ?? [])].sort((left,right) => +new Date(left.startsAt) - +new Date(right.startsAt));
-    const featured = ordered[0];
-    const remaining = ordered.slice(1);
+    const ordered = savedDirectory ? shown ?? [] : [...(shown ?? [])].sort((left,right) => +new Date(left.startsAt) - +new Date(right.startsAt));
+    const featured = directory === 'Saved' ? undefined : ordered[0];
+    const remaining = featured ? ordered.slice(1) : ordered;
     const register = (selected:EventInfo) => { void run(`events/${selected.id}/registration`, { action:'register' },
       selected.registration === 'invited' ? 'Invitation accepted' : 'Registration confirmed'); };
     content = <div className="events-directory-page">
       <div className="page-intro events-page-intro"><div><h1>Events</h1><p>Discover professional events and communities.</p></div>
         <button className="button primary" onClick={() => show('create')}><Plus size={18} /> Create event</button></div>
       <div className="events-directory-layout"><main className="events-directory-main">
-        <FilterTabs values={directoryTabs} current={directory} change={(next) => router.push(next === 'My events' ? '/events?tab=mine' : next === 'Invitations' ? '/events?tab=invitations' : '/events', { scroll: false })} />
+        <FilterTabs values={directoryTabs} current={directory} change={(next) => router.push(directoryLinks[next as keyof typeof directoryLinks], { scroll: false })} />
         <div className="event-discovery-tools"><label className="group-search"><Search size={18} /><span className="sr-only">Search events</span><input
           placeholder="Search events" value={query} onChange={(change) => setQuery(change.target.value)} /></label>
           <div className="event-filter-chips" aria-label="Filter events">
@@ -417,11 +431,13 @@ export function EventsView({ id: eventId, dashboard, action, showPerson, showRep
             <button type="button" className={formatFilter === 'in-person' ? 'active' : ''} onClick={() => setFormatFilter('in-person')}><MapPin size={15} /> In person</button>
             <button type="button" className={timeFilter === 'week' ? 'active' : ''} onClick={() => setTimeFilter(timeFilter === 'week' ? 'all' : 'week')}><CalendarDays size={15} /> This week</button>
           </div></div>
-        {featured ? <><FeaturedEvent event={featured} open={open} share={openShare} register={register} busy={busy} />
-          {remaining.length > 0 && <><div className="events-list-heading"><h2>Upcoming events</h2><span>{remaining.length} event{remaining.length === 1 ? '' : 's'}</span></div>
-            <div className="event-grid">{remaining.map((item) => <EventCard key={item.id} event={item} open={open} share={openShare} />)}</div></>}</> :
+        {featured && <FeaturedEvent event={featured} open={open} share={openShare} register={register} leave={leave} busy={busy} />}
+        {remaining.length > 0 && <><div className="events-list-heading"><h2>{directory === 'Upcoming' ? 'Upcoming events' : directory === 'Saved' ? 'Saved events' : directory}</h2>
+          <span>{remaining.length} event{remaining.length === 1 ? '' : 's'}</span></div>
+          <div className="event-grid">{remaining.map((item) => <EventCard key={item.id} event={item} open={open} share={openShare} leave={leave} busy={busy} />)}</div></>}
+        {!ordered.length &&
           <Empty title={queryText ? 'No matching events' : directory === 'Invitations' ? 'No event invitations' :
-            directory === 'My events' ? 'No events on your list' : 'No upcoming events'} />}
+            directory === 'My events' ? 'No events on your list' : directory === 'Saved' ? 'No saved events' : 'No upcoming events'} />}
       </main><EventsSidebar events={events} open={open} /></div>
     </div>;
   }

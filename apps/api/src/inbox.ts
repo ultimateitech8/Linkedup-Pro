@@ -25,6 +25,7 @@ type Member = { id: string; name: string };
 type Thread = {
   id: number; other: string | null; requestStatus: string; requestSender: string | null;
   requestKind: string; connected: boolean; sent: boolean; hiringAuthorized: boolean;
+  serviceRequestId: number | null; clearedThrough: number;
 };
 type File = { filename: string; mime: string; content: Buffer };
 
@@ -84,7 +85,8 @@ export function inboxFile(file: ResumeUpload): File {
 async function threadAccess(client: PoolClient, member: string, id: number) {
   const { rows: [thread] } = await client.query<Thread>(`
     SELECT t.id,${otherMember} AS other,t.request_status AS "requestStatus",t.request_sender AS "requestSender",
-    t.request_kind AS "requestKind",${acceptedConnection('$1', otherMember)} AS connected,
+    t.request_kind AS "requestKind",t.service_request_id AS "serviceRequestId",COALESCE(own.cleared_through,0) AS "clearedThrough",
+    ${acceptedConnection('$1', otherMember)} AS connected,
     EXISTS(SELECT 1 FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=t.hiring_application_id
       AND a.user_id=${otherMember} AND ${managesJob('$1')}) AS "hiringAuthorized",
     EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id) AS sent
@@ -143,9 +145,12 @@ export async function createGroupThread(member: string, title: string, selected:
   return transaction ? create(transaction) : inTransaction(create);
 }
 
-const threadFields = `t.id,t.title,t.direct_first IS NULL AS "isGroup",t.request_status AS "requestStatus",
-  t.request_sender AS "requestSender",t.request_kind AS "requestKind",own.archived,own.muted,
+const threadFields = `t.id,t.title,(t.direct_first IS NULL AND t.service_request_id IS NULL) AS "isGroup",t.request_status AS "requestStatus",
+  t.request_sender AS "requestSender",CASE WHEN t.service_request_id IS NOT NULL THEN 'service' ELSE t.request_kind END AS "requestKind",own.archived,own.muted,
+  t.service_request_id AS "serviceRequestId", EXISTS(SELECT 1 FROM service_requests r WHERE r.id=t.service_request_id
+    AND r.status NOT IN ('completed','declined','cancelled')) AS "serviceCanSend",
   own.pinned_at AS "pinnedAt",own.marked_unread_at AS "markedUnreadAt",own.follow_up_at AS "followUpAt",
+  COALESCE(own.cleared_through,0) AS "clearedThrough",
   ${acceptedConnection('$1',otherMember)} AS connected,
   (SELECT COALESCE(json_agg(json_build_object('id',u.id,'name',u.name,'image',u.image,'readThrough',peer.read_through,
     'typingUntil',CASE WHEN peer.typing_until>now() THEN peer.typing_until END) ORDER BY u.name),'[]') FROM inbox_members peer JOIN "user" u ON u.id=peer.user_id
@@ -159,13 +164,16 @@ export async function inboxList(member: string, view: string, search: string) {
       CASE WHEN last.deleted_at IS NOT NULL THEN 'Message deleted' WHEN last.body<>'' THEN last.body WHEN last.id IS NOT NULL THEN 'Attachment' ELSE '' END AS preview,
       (SELECT count(*)::int FROM messages m WHERE ${unreadMessages}) AS unread
     FROM inbox_members own JOIN inbox_threads t ON t.id=own.thread_id
-    LEFT JOIN LATERAL (SELECT id,body,created_at,deleted_at FROM messages WHERE thread_id=t.id ORDER BY id DESC LIMIT 1) last ON true
+    LEFT JOIN LATERAL (SELECT id,body,created_at,deleted_at FROM messages WHERE thread_id=t.id
+      AND id>COALESCE(own.cleared_through,0) ORDER BY id DESC LIMIT 1) last ON true
     WHERE own.user_id=$1 AND (t.request_status='accepted' OR t.request_sender=$1 OR last.id IS NOT NULL)
+      AND (own.cleared_through IS NULL OR last.id IS NOT NULL)
       AND own.archived=($2='archived')
       AND (($2='requests')=(t.request_status='pending' AND t.request_sender<>$1) OR $2='archived')
       AND ($3='' OR strpos(lower(t.title),lower($3))>0 OR EXISTS(SELECT 1 FROM inbox_members m JOIN "user" u ON u.id=m.user_id
         WHERE m.thread_id=t.id AND m.user_id<>$1 AND strpos(lower(u.name),lower($3))>0)
-        OR EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.deleted_at IS NULL AND strpos(lower(m.body),lower($3))>0))
+        OR EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.id>COALESCE(own.cleared_through,0)
+          AND m.deleted_at IS NULL AND strpos(lower(m.body),lower($3))>0))
     ORDER BY own.pinned_at DESC NULLS LAST,last.id DESC NULLS LAST,t.id DESC LIMIT 80`, [member,view,search]);
   return rows;
 }
@@ -184,7 +192,7 @@ export async function inboxRequestCount(member: string) {
     SELECT count(*)::int AS count
     FROM inbox_members own JOIN inbox_threads t ON t.id=own.thread_id
     WHERE own.user_id=$1 AND NOT own.archived AND t.request_status='pending' AND t.request_sender<>$1
-      AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id)`, [member]);
+      AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.id>COALESCE(own.cleared_through,0))`, [member]);
   return result;
 }
 
@@ -196,8 +204,20 @@ export async function inboxPeople(member: string, search: string) {
 }
 
 async function visibleThread(member: string, id: number) {
-  const { rows: [thread] } = await db.query<ThreadView & { connected: boolean; requestStatus: string; requestSender: string | null; requestKind: string; firstSent: boolean; isGroup: boolean }>(`
-    SELECT ${threadFields},EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id) AS "firstSent"
+  const { rows: [thread] } = await db.query<ThreadView & {
+    connected: boolean; requestStatus: string; requestSender: string | null; requestKind: string; firstSent: boolean; isGroup: boolean;
+    serviceRequestId: number | null; serviceCanSend: boolean; clearedThrough: number;
+  }>(`
+    SELECT ${threadFields},EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id) AS "firstSent",
+      (SELECT json_build_object('id',r.id,'status',r.status,'startedAt',project.started_at,
+        'role',CASE WHEN r.client_id=$1 THEN 'client' ELSE 'provider' END,
+        'fromBrief',b.id IS NOT NULL,'changesRequested',r.status='quoted' AND r.changes_requested,
+        'quoteGroupId',CASE WHEN r.client_id=$1 THEN r.quote_group_id END,
+        'canAccept',NOT r.changes_requested AND (b.id IS NULL OR (b.status='open' AND b.deadline>=CURRENT_DATE)),
+        'quote',CASE WHEN r.status='quoted' THEN json_build_object('amount',r.quote_amount,'currency',r.quote_currency,
+          'delivery',r.quote_delivery,'scope',r.quote_scope,'version',r.quote_version) END)
+       FROM service_requests r LEFT JOIN service_projects project ON project.request_id=r.id
+       LEFT JOIN service_project_briefs b ON b.id=r.project_brief_id WHERE r.id=t.service_request_id) AS "serviceProject"
     FROM inbox_members own JOIN inbox_threads t ON t.id=own.thread_id WHERE own.user_id=$1 AND t.id=$2
       AND (t.request_status='accepted' OR t.request_sender=$1 OR EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id))`, [member,id]);
   if (!thread) throw new NotFoundException('This conversation is unavailable.');
@@ -210,28 +230,33 @@ export async function readThread(member: string, id: number, before?: number, se
   const thread = await visibleThread(member, id);
   const { rows } = await db.query(`
     WITH nearby AS (
-      (SELECT id FROM messages WHERE thread_id=$1 AND id<=$4::int ORDER BY id DESC LIMIT 30)
+      (SELECT id FROM messages WHERE thread_id=$1 AND id>$6 AND id<=$4::int ORDER BY id DESC LIMIT 30)
       UNION ALL
-      (SELECT id FROM messages WHERE thread_id=$1 AND id>$4::int ORDER BY id LIMIT 30)
+      (SELECT id FROM messages WHERE thread_id=$1 AND id>$6 AND id>$4::int ORDER BY id LIMIT 30)
     )
     SELECT m.id,m.sender,m.body,m.created_at AS "createdAt",m.edited_at AS "editedAt",
     m.deleted_at IS NOT NULL AS deleted,m.forwarded,m.pinned_at AS "pinnedAt",${fileFields},
+    CASE WHEN m.service_request_card AND card.id IS NOT NULL THEN json_build_object('id',card.id,
+      'service',COALESCE(card.offering_title,provider.headline),'title',card.title,'createdAt',card.created_at,
+      'proposal',card.project_brief_id IS NOT NULL) END AS "projectCard",
     CASE WHEN reply.id IS NOT NULL THEN json_build_object('id',reply.id,'sender',reply.sender,
       'preview',CASE WHEN reply.deleted_at IS NOT NULL THEN 'Message deleted'
         ELSE COALESCE(NULLIF(left(reply.body,180),''),reply_file.filename,'Attachment') END) END AS reply,
     COALESCE((SELECT json_agg(json_build_object('emoji',r.emoji,'member',r.user_id) ORDER BY r.user_id)
       FROM message_reactions r WHERE r.message_id=m.id),'[]') AS reactions
     FROM messages m LEFT JOIN message_files f ON f.message_id=m.id
-    LEFT JOIN messages reply ON reply.id=m.reply_to_id AND reply.thread_id=m.thread_id
+    LEFT JOIN service_requests card ON m.service_request_card AND card.id=$5
+    LEFT JOIN service_providers provider ON provider.id=card.provider_id
+    LEFT JOIN messages reply ON reply.id=m.reply_to_id AND reply.thread_id=m.thread_id AND reply.id>$6
     LEFT JOIN message_files reply_file ON reply_file.message_id=reply.id
-    WHERE m.thread_id=$1 AND ($2::int IS NULL OR m.id<$2)
+    WHERE m.thread_id=$1 AND m.id>$6 AND ($2::int IS NULL OR m.id<$2)
       AND ($3='' OR (m.deleted_at IS NULL AND strpos(lower(m.body),lower($3))>0))
       AND ($4::int IS NULL OR m.id IN (SELECT id FROM nearby))
-    ORDER BY m.id DESC LIMIT 60`, [id,before ?? null,search,around ?? null]);
+    ORDER BY m.id DESC LIMIT 60`, [id,before ?? null,search,around ?? null,thread.serviceRequestId,thread.clearedThrough]);
   if (around && !rows.some((row) => row.id === around)) throw new NotFoundException('This message is unavailable.');
   return {
     ...thread, members: thread.members.map((item) => ({ ...item, online: inboxOnline(item.id) })), messages: rows.reverse(),
-    canSend: thread.requestStatus === 'accepted'
+    canSend: thread.serviceRequestId ? thread.serviceCanSend : thread.requestStatus === 'accepted'
       ? thread.isGroup || thread.connected || thread.requestKind !== 'connection'
       : thread.requestStatus === 'pending' && thread.requestSender === member && !thread.firstSent
   };
@@ -254,7 +279,7 @@ function sharedLinks(body: string) {
 }
 
 export async function inboxDetails(member: string, id: number, view: InboxDetail, before?: number) {
-  await visibleThread(member, id);
+  const thread = await visibleThread(member, id);
   const filter = { pinned: 'm.pinned_at IS NOT NULL', files: 'f.message_id IS NOT NULL', links: "m.body ~* 'https?://'" }[view];
   const { rows } = await db.query<{
     id: number; body: string; senderName: string; createdAt: Date; file: { name: string; mime: string; size: number } | null;
@@ -262,8 +287,8 @@ export async function inboxDetails(member: string, id: number, view: InboxDetail
     SELECT m.id,m.body,u.name AS "senderName",m.created_at AS "createdAt",${fileFields}
     FROM messages m JOIN "user" u ON u.id=m.sender
     LEFT JOIN message_files f ON f.message_id=m.id
-    WHERE m.thread_id=$1 AND m.deleted_at IS NULL AND ($2::int IS NULL OR m.id<$2) AND ${filter}
-    ORDER BY m.id DESC LIMIT 31`, [id,before ?? null]);
+    WHERE m.thread_id=$1 AND m.id>$3 AND m.deleted_at IS NULL AND ($2::int IS NULL OR m.id<$2) AND ${filter}
+    ORDER BY m.id DESC LIMIT 31`, [id,before ?? null,thread.clearedThrough]);
   const page = rows.slice(0, 30);
   const items = page.map((row) => ({ ...row, body: row.body.slice(0,180), links: view === 'links' ? sharedLinks(row.body) : [] }))
     .filter((row) => view !== 'links' || row.links.length);
@@ -291,17 +316,23 @@ export async function sendInboxMessage(user: Member, id: number, fields: Message
         ON CONFLICT(user_id,month) DO UPDATE SET used=inmail_usage.used+1 WHERE inmail_usage.used<$2`, [user.id,inMailLimit]);
       if (!usage.rowCount) throw new HttpException('You have used your InMail allowance for this month.', HttpStatus.TOO_MANY_REQUESTS);
     }
+    if (thread.serviceRequestId) {
+      const request = await client.query(`UPDATE service_requests SET updated_at=now() WHERE id=$1
+        AND status NOT IN ('completed','declined','cancelled') RETURNING id`, [thread.serviceRequestId]);
+      if (!request.rowCount) throw new ForbiddenException('This project conversation is closed.');
+    }
     let body = fields.body;
     let file = upload;
     if (fields.replyTo && !(await client.query(`SELECT id FROM messages
-      WHERE id=$1 AND thread_id=$2 AND deleted_at IS NULL FOR SHARE`, [fields.replyTo,id])).rowCount) {
+      WHERE id=$1 AND thread_id=$2 AND id>$3 AND deleted_at IS NULL FOR SHARE`, [fields.replyTo,id,thread.clearedThrough])).rowCount) {
       throw new NotFoundException('This message is unavailable to reply to.');
     }
     if (fields.forward) {
       const { rows: [source] } = await client.query(`SELECT m.body,f.filename,f.mime,f.content
         FROM messages m JOIN inbox_members own ON own.thread_id=m.thread_id AND own.user_id=$1
         JOIN inbox_threads t ON t.id=m.thread_id LEFT JOIN message_files f ON f.message_id=m.id
-        WHERE m.id=$2 AND m.deleted_at IS NULL AND t.request_status='accepted' FOR SHARE OF m`, [user.id,fields.forward]);
+        WHERE m.id=$2 AND m.id>COALESCE(own.cleared_through,0) AND m.deleted_at IS NULL
+          AND NOT m.service_request_card AND t.request_status='accepted' FOR SHARE OF m`, [user.id,fields.forward]);
       if (!source) throw new NotFoundException('This message is unavailable to forward.');
       body = source.body;
       if (source.content) file = { filename: source.filename, mime: source.mime, content: source.content };
@@ -313,7 +344,7 @@ export async function sendInboxMessage(user: Member, id: number, fields: Message
     await client.query('UPDATE inbox_members SET typing_until=NULL WHERE thread_id=$1 AND user_id=$2', [id,user.id]);
     const notifications = await client.query<{ user_id: string }>(`INSERT INTO notifications(user_id,message,category,inbox_thread_id,inbox_message_id)
       SELECT user_id,$3,'Messages',$1,$4 FROM inbox_members WHERE thread_id=$1 AND user_id<>$2 AND NOT muted AND NOT archived RETURNING user_id`,
-    [id,user.id,pending ? `${user.name} sent a message request.` : `${user.name} sent you a message.`,message.id]);
+    [id,user.id,pending ? `${user.name} sent a message request.` : thread.serviceRequestId ? `${user.name} sent a project message.` : `${user.name} sent you a message.`,message.id]);
     return { id: message.id, members: await recipients(client,id), notified: notifications.rows.map((row) => row.user_id) };
   });
   result.members.forEach(notifyInbox);
@@ -371,14 +402,31 @@ export async function updateInbox(member: string, id: number, fields: InboxSetti
   return { ok: true };
 }
 
+export async function clearInboxThread(member: string, id: number) {
+  const result = await inTransaction(async (client) => {
+    await threadAccess(client,member,id);
+    const { rows: [{ lastId }] } = await client.query<{ lastId: number }>(`
+      SELECT COALESCE(MAX(id),0) AS "lastId" FROM messages WHERE thread_id=$1`, [id]);
+    await client.query(`UPDATE inbox_members SET cleared_through=GREATEST(cleared_through,$3),read_through=GREATEST(read_through,$3),
+      archived=false,pinned_at=NULL,marked_unread_at=NULL,follow_up_at=NULL,typing_until=NULL WHERE thread_id=$1 AND user_id=$2`,
+    [id,member,lastId]);
+    const notices = await client.query(`UPDATE notifications SET seen=true WHERE user_id=$1 AND inbox_thread_id=$2 AND NOT seen`, [member,id]);
+    return { clearedThrough: lastId, noticesRead: Boolean(notices.rowCount) };
+  });
+  notifyInbox(member);
+  if (result.noticesRead) notifyMember(member);
+  return { clearedThrough: result.clearedThrough };
+}
+
 type MessageChange = { body: string } | { emoji: (typeof emojis)[number] | null } | { reason: string } | { remove: true } | { pinned: boolean };
 
 export async function updateMessage(member: string, id: number, fields: MessageChange) {
   const changed = await inTransaction(async (client) => {
-    const { rows: [message] } = await client.query(`SELECT m.sender,m.thread_id,m.body,u.name,f.filename,t.request_status
+    const { rows: [message] } = await client.query(`SELECT m.sender,m.thread_id,m.body,m.service_request_card,u.name,f.filename,t.request_status
       FROM messages m JOIN inbox_members own ON own.thread_id=m.thread_id AND own.user_id=$1 JOIN "user" u ON u.id=m.sender
       JOIN inbox_threads t ON t.id=m.thread_id
-      LEFT JOIN message_files f ON f.message_id=m.id WHERE m.id=$2 AND m.deleted_at IS NULL FOR UPDATE OF m`, [member,id]);
+      LEFT JOIN message_files f ON f.message_id=m.id WHERE m.id=$2 AND m.id>COALESCE(own.cleared_through,0)
+      AND m.deleted_at IS NULL FOR UPDATE OF m`, [member,id]);
     if (!message) throw new NotFoundException('This message is unavailable.');
     if ('reason' in fields) {
       if (message.sender === member) throw new ForbiddenException('Choose a message from someone else to report.');
@@ -396,6 +444,7 @@ export async function updateMessage(member: string, id: number, fields: MessageC
       else await client.query('DELETE FROM message_reactions WHERE message_id=$1 AND user_id=$2', [id,member]);
     } else {
       if (message.sender !== member) throw new ForbiddenException('Only the sender can change this message.');
+      if (message.service_request_card) throw new ForbiddenException('A project request card cannot be edited or deleted.');
       if ('remove' in fields) {
         await client.query("UPDATE messages SET body='',deleted_at=now(),pinned_at=NULL WHERE id=$1", [id]);
         await client.query('DELETE FROM message_files WHERE message_id=$1', [id]);
@@ -448,7 +497,7 @@ export function startInboxReminders() {
 export async function getInboxFile(member: string, id: number) {
   const { rows: [file] } = await db.query<File>(`SELECT f.filename,f.mime,f.content FROM message_files f
     JOIN messages m ON m.id=f.message_id JOIN inbox_members own ON own.thread_id=m.thread_id
-    WHERE f.message_id=$2 AND own.user_id=$1 AND m.deleted_at IS NULL`, [member,id]);
+    WHERE f.message_id=$2 AND own.user_id=$1 AND m.id>COALESCE(own.cleared_through,0) AND m.deleted_at IS NULL`, [member,id]);
   if (!file) throw new NotFoundException('This attachment is unavailable.');
   return file;
 }

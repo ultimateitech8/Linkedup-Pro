@@ -3,24 +3,29 @@
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useState } from 'react';
-import { BriefcaseBusiness, Building2, Globe2, MapPin, Pencil, Plus, Search } from 'lucide-react';
+import { BriefcaseBusiness, Building2, Pencil, Plus } from 'lucide-react';
 import { Avatar, Empty } from './components';
 import { ListingCard, ProviderPage } from './service-provider-view';
-import { ServiceLoadError, ServiceRating, ServiceRequests, ViewServiceRequest } from './service-request-view';
+import { CompareQuotes, ServiceLoadError, ServiceRequests, ViewServiceRequest } from './service-request-view';
 import { OfferingForm, ProviderForm } from './service-forms';
-import {
-  serviceCategories, serviceProviderHref, serviceWorkMode, type DirectoryOffering,
-  type Offering, type Provider, type ServiceDirectory, type ServiceSummary
-} from './service-data';
+import { serviceProviderHref, type DirectoryOffering, type Offering, type Provider, type ServiceSummary } from './service-data';
 import { useApiResource } from './api-resource';
 import { FilterTabs } from './views';
+import { CompareServices, ServiceDiscovery } from './service-discovery';
+import { ManageServicePortfolio } from './service-portfolio';
+import { ProjectBriefBoard, ViewProjectBrief } from './service-briefs';
 
-type Section = 'Discover' | 'My requests' | 'Provider dashboard';
+const sectionLinks = { Discover: '/services', Saved: '/services?tab=saved', 'Project briefs': '/services?tab=briefs',
+  'My requests': '/services?tab=requests', 'Provider dashboard': '/services?tab=manage' } as const;
+type Section = keyof typeof sectionLinks;
 type Route =
   | { kind: 'directory'; section: Section; received: boolean }
   | { kind: 'provider'; id: number; listing?: number }
+  | { kind: 'brief'; id: number }
+  | { kind: 'quoteGroup'; id: number }
   | { kind: 'request'; id: number };
-const sections: Section[] = ['Discover', 'My requests', 'Provider dashboard'];
+const sections = Object.keys(sectionLinks);
+const sectionByTab = new Map<string,Section>([['saved','Saved'],['briefs','Project briefs'],['requests','My requests'],['manage','Provider dashboard']]);
 
 function readServiceRoute(params: Pick<URLSearchParams,'get'>): Route {
   const id = (field: string) => {
@@ -29,63 +34,15 @@ function readServiceRoute(params: Pick<URLSearchParams,'get'>): Route {
   };
   const request = id('request');
   if (request) return { kind: 'request', id: request };
+  const quoteGroup = id('quoteGroup');
+  if (quoteGroup) return { kind: 'quoteGroup', id: quoteGroup };
+  const brief = id('brief');
+  if (brief) return { kind: 'brief', id: brief };
   const provider = id('provider');
   if (provider) return { kind: 'provider', id: provider, listing: id('listing') };
   const tab = params.get('tab');
-  return { kind: 'directory', section: tab === 'requests' ? 'My requests' : tab === 'manage' ? 'Provider dashboard' : 'Discover',
+  return { kind: 'directory', section: sectionByTab.get(tab ?? '') ?? 'Discover',
     received: params.get('side') === 'received' };
-}
-
-function DiscoveryCard({ offering }: { offering: DirectoryOffering }) {
-  return <article className="card service-listing-card">
-    <div className="service-person"><Avatar person={offering} size={41} /><div><strong>{offering.name}</strong><small>{offering.headline}</small></div></div>
-    <div><span className="status violet">{offering.category}</span>
-      <h2><Link href={serviceProviderHref(offering.providerId, offering.id)}>{offering.title}</Link></h2>
-    </div>
-    <p className="service-card-description">{offering.description}</p>
-    <div className="service-card-meta"><span><Globe2 size={16} /> {serviceWorkMode(offering.workMode)}</span>
-      {offering.location && <span><MapPin size={15} /> {offering.location}</span>}
-    </div>
-    <div className="service-card-footer"><ServiceRating rating={offering.rating} count={offering.reviewCount} />
-      <Link className="text-link" href={serviceProviderHref(offering.providerId)}>Service page</Link>
-    </div>
-  </article>;
-}
-
-function DiscoverServices() {
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState('');
-  const [mode, setMode] = useState('');
-  const [positions, setPositions] = useState<number[]>([]);
-  const params = new URLSearchParams({ q: query });
-  if (category) params.set('category', category);
-  if (mode) params.set('mode', mode);
-  const after = positions.at(-1);
-  if (after) params.set('after', String(after));
-  const { snapshot, refresh } = useApiResource<ServiceDirectory>('services/directory?' + params);
-  const result = snapshot && 'data' in snapshot ? snapshot.data : undefined;
-  const next = result?.next;
-
-  return <>
-    <div className="service-filters">
-      <label><Search size={18} aria-hidden="true" /><input type="search" aria-label="Search services" placeholder="Search services or providers"
-        value={query} maxLength={120} onChange={(event) => { setQuery(event.target.value); setPositions([]); }} /></label>
-      <select aria-label="Service category" value={category} onChange={(event) => { setCategory(event.target.value); setPositions([]); }}>
-        <option value="">All categories</option>{serviceCategories.map((value) => <option key={value}>{value}</option>)}
-      </select>
-      <select aria-label="Work arrangement" value={mode} onChange={(event) => { setMode(event.target.value); setPositions([]); }}>
-        <option value="">Any arrangement</option><option>Remote</option><option>On-site</option>
-      </select>
-    </div>
-    {!snapshot && <p className="muted" role="status">Loading services…</p>}
-    {snapshot && 'error' in snapshot && <ServiceLoadError message={snapshot.error} refresh={refresh} />}
-    {result && (result.offerings.length ? <div className="service-listing-grid">{result.offerings.map((offering) => <DiscoveryCard key={offering.id} offering={offering} />)}</div> :
-      <Empty title="No matching services">Try another search or work arrangement.</Empty>)}
-    {(positions.length > 0 || next) && <div className="service-actions">
-      {positions.length > 0 && <button className="button secondary" onClick={() => setPositions(positions.slice(0, -1))}>Previous page</button>}
-      {next && <button className="button secondary" onClick={() => { setPositions([...positions, next]); window.scrollTo({ top: 0 }); }}>Next page</button>}
-    </div>}
-  </>;
 }
 
 function ManageServices({ revision }: { revision?: number }) {
@@ -110,17 +67,17 @@ function ManageServices({ revision }: { revision?: number }) {
           <button className="button secondary" onClick={() => setPanel({ type: 'page' })}><Pencil size={16} /> Edit service page</button>
         </div>
       </section>
-      <Link className="card service-lead-link" href="/services?tab=requests&side=received"><span className="tile-icon"><BriefcaseBusiness size={19} /></span>
-        <span><strong>{provider.leads ?? 0} {(provider.leads ?? 0) === 1 ? 'open lead' : 'open leads'}</strong><small>View incoming service requests</small></span>
-      </Link>
+      <ServiceRequests initial="Received" revision={revision} providerQueue />
       <div className="section-heading service-listing-heading"><h2>Your listings</h2>
         <button className="button primary" onClick={() => setPanel({ type: 'listing' })}><Plus size={17} /> Add listing</button></div>
       {provider.offerings.length ? <div className="service-listing-grid">{provider.offerings.map((offering) =>
-        <ListingCard key={offering.id} offering={offering} action={<button className="button secondary" onClick={() => setPanel({ type: 'listing', offering })}>Edit listing</button>} />)}</div> :
+        <ListingCard key={offering.id} offering={offering} location={offering.location || provider.location}
+          action={<button className="button secondary" onClick={() => setPanel({ type: 'listing', offering })}>Edit listing</button>} />)}</div> :
         <Empty title="Your page has no listings yet" />}
+      <ManageServicePortfolio provider={provider} refresh={refresh} />
     </>}
     {panel?.type === 'page' && <ProviderForm provider={provider ?? undefined} close={() => setPanel(null)} saved={saved} />}
-    {panel?.type === 'listing' && <OfferingForm offering={panel.offering} close={() => setPanel(null)} saved={saved} />}
+    {panel?.type === 'listing' && <OfferingForm offering={panel.offering} providerLocation={provider?.location} close={() => setPanel(null)} saved={saved} />}
   </>;
 }
 
@@ -138,19 +95,28 @@ export function ProfileService({ memberId, mine, close }: { memberId: string; mi
   </section>;
 }
 
-export function ServicesView({ revision }: { revision?: number }) {
+export function ServicesView({ requesterId, requesterName, revision }: { requesterId: string; requesterName: string; revision?: number }) {
   const router = useRouter();
   const route = readServiceRoute(useSearchParams());
+  const [comparison,setComparison] = useState<{ id: number; title: string }[]>([]);
+  const toggle = ({ id,title }: DirectoryOffering) => setComparison((list) => list.some((item) => item.id === id)
+    ? list.filter((item) => item.id !== id) : list.length < 3 ? [...list,{ id,title }] : list);
 
-  if (route.kind === 'provider') return <ProviderPage key={`${route.id}:${route.listing ?? ''}`} id={route.id} listing={route.listing} />;
+  if (route.kind === 'provider') return <ProviderPage key={`${route.id}:${route.listing ?? ''}`} id={route.id} listing={route.listing}
+    requesterId={requesterId} requesterName={requesterName} />;
+  if (route.kind === 'brief') return <ViewProjectBrief key={route.id} id={route.id} revision={revision} />;
+  if (route.kind === 'quoteGroup') return <CompareQuotes key={route.id} id={route.id} revision={revision} />;
   if (route.kind === 'request') return <ViewServiceRequest key={route.id} id={route.id} revision={revision} />;
   return <div className="services">
     <header className="services-banner"><div><h1>Services</h1>
       <p>Find freelancers and consultants for your next project.</p></div><BriefcaseBusiness size={88} strokeWidth={1.12} aria-hidden="true" /></header>
-    <FilterTabs values={sections} current={route.section} change={(value) => {
-      router.push(value === 'Discover' ? '/services' : `/services?tab=${value === 'My requests' ? 'requests' : 'manage'}`);
-    }} />
-    {route.section === 'Discover' && <DiscoverServices />}
+    <FilterTabs values={sections} current={route.section} change={(value) => router.push(sectionLinks[value as Section])} />
+    {(route.section === 'Discover' || route.section === 'Saved') && <>
+      <CompareServices selection={comparison} remove={(id) => setComparison((list) => list.filter((item) => item.id !== id))} clear={() => setComparison([])}
+        requesterId={requesterId} requesterName={requesterName} />
+      <ServiceDiscovery key={route.section} comparison={comparison} toggle={toggle} savedOnly={route.section === 'Saved'} />
+    </>}
+    {route.section === 'Project briefs' && <ProjectBriefBoard revision={revision} />}
     {route.section === 'My requests' && <ServiceRequests key={String(route.received)} initial={route.received ? 'Received' : 'Sent'} revision={revision} />}
     {route.section === 'Provider dashboard' && <ManageServices revision={revision} />}
   </div>;

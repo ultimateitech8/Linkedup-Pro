@@ -397,6 +397,50 @@ export async function migrate() {
         PRIMARY KEY (event_id,user_id)
       );
       CREATE INDEX IF NOT EXISTS event_attendees_by_user ON event_attendees(user_id,event_id);
+      ALTER TABLE event_attendees ADD COLUMN IF NOT EXISTS reminder_minutes integer DEFAULT 60
+        CHECK (reminder_minutes IN (15, 60, 1440));
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS event_id integer REFERENCES professional_events(id) ON DELETE SET NULL;
+      CREATE TABLE IF NOT EXISTS saved_events (
+        event_id integer NOT NULL REFERENCES professional_events(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        saved_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id,event_id)
+      );
+      CREATE TABLE IF NOT EXISTS event_speakers (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        event_id integer NOT NULL REFERENCES professional_events(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        headline text NOT NULL DEFAULT '',
+        bio text NOT NULL DEFAULT '',
+        UNIQUE (event_id,id)
+      );
+      CREATE TABLE IF NOT EXISTS event_agenda_items (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        event_id integer NOT NULL REFERENCES professional_events(id) ON DELETE CASCADE,
+        speaker_id integer,
+        title text NOT NULL,
+        description text NOT NULL DEFAULT '',
+        starts_at timestamptz NOT NULL,
+        ends_at timestamptz NOT NULL,
+        CHECK (ends_at > starts_at),
+        FOREIGN KEY (event_id,speaker_id) REFERENCES event_speakers(event_id,id) ON DELETE SET NULL (speaker_id)
+      );
+      CREATE INDEX IF NOT EXISTS event_agenda_by_event ON event_agenda_items(event_id,starts_at,id);
+      CREATE TABLE IF NOT EXISTS event_announcements (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        event_id integer NOT NULL REFERENCES professional_events(id) ON DELETE CASCADE,
+        body text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS event_announcements_by_event ON event_announcements(event_id,id DESC);
+      CREATE TABLE IF NOT EXISTS event_feedback (
+        event_id integer NOT NULL REFERENCES professional_events(id) ON DELETE CASCADE,
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        rating integer NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        comment text NOT NULL DEFAULT '',
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (event_id,user_id)
+      );
       ALTER TABLE posts ADD COLUMN IF NOT EXISTS event_id integer REFERENCES professional_events(id) ON DELETE CASCADE
         CHECK (group_id IS NULL OR event_id IS NULL);
       ALTER TABLE posts ADD COLUMN IF NOT EXISTS event_topic text;
@@ -608,6 +652,43 @@ export async function migrate() {
         UNIQUE (id,provider_id)
       );
       CREATE INDEX IF NOT EXISTS service_offerings_provider ON service_offerings(provider_id,id);
+      ALTER TABLE service_offerings ADD COLUMN IF NOT EXISTS starting_price integer CHECK (starting_price BETWEEN 1 AND 100000000);
+      ALTER TABLE service_offerings ADD COLUMN IF NOT EXISTS price_currency text CHECK (price_currency IN ('USD','INR','EUR','GBP','CAD','AUD'));
+      ALTER TABLE service_offerings ADD COLUMN IF NOT EXISTS delivery_days integer CHECK (delivery_days BETWEEN 1 AND 365);
+      ALTER TABLE service_offerings ADD COLUMN IF NOT EXISTS location text NOT NULL DEFAULT '' CHECK (length(location)<=120);
+      CREATE TABLE IF NOT EXISTS saved_service_offerings (
+        user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        offering_id integer NOT NULL REFERENCES service_offerings(id) ON DELETE CASCADE,
+        PRIMARY KEY (user_id,offering_id)
+      );
+      CREATE TABLE IF NOT EXISTS service_case_studies (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        provider_id integer NOT NULL REFERENCES service_providers(id) ON DELETE CASCADE,
+        offering_id integer,
+        project_id integer REFERENCES projects(id) ON DELETE SET NULL,
+        title text NOT NULL,
+        summary text NOT NULL,
+        outcome text NOT NULL DEFAULT '',
+        sample_url text,
+        FOREIGN KEY (offering_id,provider_id) REFERENCES service_offerings(id,provider_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS service_case_studies_by_provider ON service_case_studies(provider_id,id DESC);
+      CREATE TABLE IF NOT EXISTS service_project_briefs (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        client_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        client_key uuid NOT NULL,
+        title text NOT NULL,
+        description text NOT NULL,
+        category text NOT NULL CHECK (category IN ('Design','Development','Marketing','Writing','Business consulting','Career coaching','Other')),
+        budget integer CHECK (budget BETWEEN 1 AND 100000000),
+        currency text CHECK (currency IN ('USD','INR','EUR','GBP','CAD','AUD')),
+        deadline date NOT NULL,
+        status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','awarded','closed')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (client_id,client_key),
+        CHECK ((budget IS NULL) = (currency IS NULL))
+      );
+      CREATE INDEX IF NOT EXISTS service_briefs_open ON service_project_briefs(id DESC) WHERE status='open';
       CREATE TABLE IF NOT EXISTS service_requests (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         provider_id integer NOT NULL REFERENCES service_providers(id) ON DELETE CASCADE,
@@ -636,6 +717,47 @@ export async function migrate() {
       );
       CREATE INDEX IF NOT EXISTS service_requests_provider ON service_requests(provider_id,updated_at DESC);
       CREATE INDEX IF NOT EXISTS service_requests_client ON service_requests(client_id,updated_at DESC);
+      ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS project_brief_id integer REFERENCES service_project_briefs(id) ON DELETE SET NULL;
+      ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS request_details jsonb;
+      ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS service_category text;
+      ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS changes_requested boolean NOT NULL DEFAULT false;
+      CREATE TABLE IF NOT EXISTS service_quote_groups (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        client_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+        client_key uuid NOT NULL,
+        title text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE(client_id,client_key),
+        UNIQUE(id,client_id)
+      );
+      ALTER TABLE service_requests ADD COLUMN IF NOT EXISTS quote_group_id integer;
+      DO $$ BEGIN
+        ALTER TABLE service_requests ADD CONSTRAINT service_request_quote_group_owner
+          FOREIGN KEY (quote_group_id,client_id) REFERENCES service_quote_groups(id,client_id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object THEN NULL;
+      END $$;
+      CREATE UNIQUE INDEX IF NOT EXISTS service_quote_group_provider ON service_requests(quote_group_id,provider_id)
+        WHERE quote_group_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS service_quote_group_award ON service_requests(quote_group_id)
+        WHERE quote_group_id IS NOT NULL AND status IN ('accepted','delivered','completed');
+      CREATE TABLE IF NOT EXISTS service_proposal_changes (
+        request_id integer NOT NULL REFERENCES service_requests(id) ON DELETE CASCADE,
+        quote_version integer NOT NULL CHECK (quote_version>0),
+        body text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (request_id,quote_version)
+      );
+      CREATE TABLE IF NOT EXISTS service_request_files (
+        id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        request_id integer NOT NULL REFERENCES service_requests(id) ON DELETE CASCADE,
+        filename text NOT NULL,
+        mime text NOT NULL CHECK (mime IN ('application/pdf','image/jpeg','image/png','image/webp')),
+        content bytea NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 5242880)
+      );
+      CREATE INDEX IF NOT EXISTS service_request_files_request ON service_request_files(request_id,id);
+      CREATE UNIQUE INDEX IF NOT EXISTS service_proposal_per_brief_provider ON service_requests(project_brief_id,provider_id) WHERE project_brief_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS service_brief_award ON service_requests(project_brief_id)
+        WHERE project_brief_id IS NOT NULL AND status IN ('accepted','delivered','completed');
       CREATE TABLE IF NOT EXISTS service_request_messages (
         id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         request_id integer NOT NULL REFERENCES service_requests(id) ON DELETE CASCADE,
@@ -652,6 +774,25 @@ export async function migrate() {
         created_at timestamptz NOT NULL DEFAULT now()
       );
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS service_request_id integer REFERENCES service_requests(id) ON DELETE CASCADE;
+      CREATE TABLE IF NOT EXISTS service_projects (
+        request_id integer PRIMARY KEY REFERENCES service_requests(id) ON DELETE CASCADE,
+        accepted_at timestamptz NOT NULL DEFAULT now(),
+        started_at timestamptz,
+        delivered_at timestamptz,
+        completed_at timestamptz,
+        cancelled_at timestamptz
+      );
+      INSERT INTO service_projects(request_id,accepted_at,started_at,delivered_at,completed_at)
+        SELECT r.id,COALESCE(activity.accepted_at,r.updated_at),
+          CASE WHEN r.status IN ('delivered','completed') THEN COALESCE(activity.accepted_at,r.updated_at) END,
+          CASE WHEN r.status IN ('delivered','completed') THEN COALESCE(activity.delivered_at,r.updated_at) END,
+          CASE WHEN r.status='completed' THEN COALESCE(activity.completed_at,r.updated_at) END
+        FROM service_requests r LEFT JOIN LATERAL (
+          SELECT min(created_at) FILTER (WHERE body='accepted the proposal.') AS accepted_at,
+            min(created_at) FILTER (WHERE body='marked the work as delivered.') AS delivered_at,
+            min(created_at) FILTER (WHERE body='confirmed the work was completed.') AS completed_at
+          FROM service_request_messages WHERE request_id=r.id AND kind='activity'
+        ) activity ON true WHERE r.status IN ('accepted','delivered','completed') ON CONFLICT DO NOTHING;
       CREATE TABLE IF NOT EXISTS sales_leads (
         user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
         lead_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
@@ -1118,8 +1259,11 @@ export async function migrate() {
       ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
       ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS marked_unread_at timestamptz;
       ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS follow_up_at timestamptz;
+      ALTER TABLE inbox_members ADD COLUMN IF NOT EXISTS cleared_through integer;
       CREATE INDEX IF NOT EXISTS inbox_members_follow_up ON inbox_members(follow_up_at) WHERE follow_up_at IS NOT NULL;
       ALTER TABLE inbox_threads ADD COLUMN IF NOT EXISTS hiring_application_id integer REFERENCES applications(id) ON DELETE SET NULL;
+      ALTER TABLE inbox_threads ADD COLUMN IF NOT EXISTS service_request_id integer REFERENCES service_requests(id) ON DELETE CASCADE;
+      CREATE UNIQUE INDEX IF NOT EXISTS inbox_threads_service_request ON inbox_threads(service_request_id);
       ALTER TABLE messages ALTER COLUMN recipient DROP NOT NULL;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS thread_id integer REFERENCES inbox_threads(id) ON DELETE CASCADE;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at timestamptz;
@@ -1127,7 +1271,20 @@ export async function migrate() {
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded boolean NOT NULL DEFAULT false;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id integer REFERENCES messages(id) ON DELETE SET NULL;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS service_request_card boolean NOT NULL DEFAULT false;
+      CREATE UNIQUE INDEX IF NOT EXISTS messages_one_service_card ON messages(thread_id) WHERE service_request_card;
       CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id,id DESC);
+      WITH linked AS (
+        INSERT INTO inbox_threads(title,service_request_id,created_at)
+        SELECT title,id,created_at FROM service_requests ON CONFLICT(service_request_id) DO NOTHING RETURNING id,service_request_id
+      ), imported AS (
+        INSERT INTO messages(thread_id,sender,body,created_at)
+        SELECT linked.id,m.sender_id,m.body,m.created_at FROM linked JOIN service_request_messages m ON m.request_id=linked.service_request_id
+        WHERE m.kind='message' ORDER BY m.created_at,m.id RETURNING id,thread_id
+      ) INSERT INTO inbox_members(thread_id,user_id,read_through)
+        SELECT linked.id,participant.id,COALESCE((SELECT max(id) FROM imported WHERE thread_id=linked.id),0)
+        FROM linked JOIN service_requests r ON r.id=linked.service_request_id JOIN service_providers p ON p.id=r.provider_id
+        CROSS JOIN LATERAL (VALUES (r.client_id),(p.owner_id)) participant(id) ON CONFLICT DO NOTHING;
       CREATE TABLE IF NOT EXISTS message_files (
         message_id integer PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         filename text NOT NULL,

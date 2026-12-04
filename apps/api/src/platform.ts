@@ -99,8 +99,10 @@ export class PlatformController {
       ),
       db.query(
         `SELECT id,message,category,seen,created_at AS "createdAt",publication_article_id AS "articleId",company_id AS "companyId",
-          service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId",
+          service_request_id AS "serviceRequestId",post_id AS "postId",inbox_thread_id AS "threadId",job_id AS "jobId",event_id AS "eventId",
           post_collaborator_id AS "collaborationId",network_section AS "networkSection",split_clue_match_id AS "splitClueMatchId",
+          (SELECT r.title FROM service_requests r JOIN service_providers p ON p.id=r.provider_id
+            WHERE r.id=notifications.service_request_id AND (r.client_id=$1 OR p.owner_id=$1)) AS "serviceRequestTitle",
           (SELECT status FROM post_collaborators collaboration WHERE collaboration.id=notifications.post_collaborator_id) AS "collaborationStatus"
          FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 30`, [user.id]
       ),

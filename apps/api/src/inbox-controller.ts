@@ -7,7 +7,7 @@ import { MemberUploadGuard, positiveId, read, requireUser } from './access.js';
 import { db } from './database.js';
 import { platformStaff } from './platform-admin.js';
 import {
-  createGroupThread, directThread, emojis, getInboxFile, inboxFile, inboxList, inboxMemberId, inboxPeople, inboxRequestCount, messageInput,
+  clearInboxThread, createGroupThread, directThread, emojis, getInboxFile, inboxFile, inboxList, inboxMemberId, inboxPeople, inboxRequestCount, messageInput,
   inboxDetails, inboxUnreadCount, readThread, sendInboxMessage, updateInbox, updateMessage
 } from './inbox.js';
 import { memberAccess } from './entitlements.js';
@@ -99,6 +99,11 @@ export class InboxController {
   async settings(@Req() request: Request, @Param('id') id: string, @Body() body: unknown) {
     const user = await requireUser(request);
     return updateInbox(user.id,read(positiveId,id),read(threadChange,body));
+  }
+
+  @Delete('inbox/threads/:id')
+  async clearThread(@Req() request: Request, @Param('id') id: string) {
+    return clearInboxThread((await requireUser(request)).id,read(positiveId,id));
   }
 
   @Post('inbox/threads/:id/messages')

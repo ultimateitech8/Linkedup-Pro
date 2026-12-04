@@ -60,8 +60,9 @@ export type Hiring = Resume & { jobId: number; applicantId: string; applicant: s
 };
 export type Notification = { id: number; message: string; category: string; seen: boolean; createdAt: string; articleId?: number | null;
   companyId?: number | null; serviceRequestId?: number | null; postId?: number | null; threadId?: number | null; jobId?: number | null;
+  serviceRequestTitle?: string | null;
   collaborationId?: number | null; collaborationStatus?: 'pending' | 'accepted' | 'declined' | null; networkSection?: string | null;
-  splitClueMatchId?: number | null };
+  splitClueMatchId?: number | null; eventId?: number | null };
 export type Message = { id: number; sender: string; recipient: string; body: string; createdAt: string };
 export type LoginProvider = 'google' | 'apple';
 export type AccessOptions = { demoMode: boolean; emailEnabled: boolean; inviteOnly: boolean; loginProviders?: LoginProvider[] };

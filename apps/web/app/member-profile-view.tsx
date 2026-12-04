@@ -56,7 +56,7 @@ export function MemberProfileView({ memberId, dashboard, action, message }: {
     {person.about && <section className="card content-card"><h2>About</h2><p className="body-copy">{person.about}</p></section>}
     <ProfileRecords id={person.id} viewer={dashboard.me.id} action={profileAction} resource={detailsResource} hideCareerStatus
       connected={person.connection === 'connected'} />
-    {(publicProjects.length > 0 || (projects && 'error' in projects)) && <section className="card content-card">
+    {(publicProjects.length > 0 || (projects && 'error' in projects)) && <section id="member-projects" className="card content-card">
       <h2>Projects</h2>
       {publicProjects.map((project) => <ProjectItem key={project.id} project={project} />)}
       {projects && 'error' in projects && <p className="muted">Projects couldn’t be loaded.</p>}

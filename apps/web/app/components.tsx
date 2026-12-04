@@ -55,10 +55,11 @@ export function Avatar({ person, size = 40 }: { person: Pick<Person, 'name' | 'i
   </span>;
 }
 
-export function ProfilePreview({ person, children, action, onFollow, initiallyFollowing, disabled = false, className = '' }: {
+export function ProfilePreview({ person, children, action, onFollow, initiallyFollowing, disabled = false, className = '',
+  profileHref, onOpenProfile }: {
   person: Pick<Person, 'id' | 'name' | 'image' | 'headline' | 'location' | 'connection' | 'following'> & Partial<Pick<Person, 'about' | 'skills'>>;
   children: ReactNode; action?: Action; onFollow?: (active: boolean) => Promise<boolean>; initiallyFollowing?: boolean;
-  disabled?: boolean; className?: string;
+  disabled?: boolean; className?: string; profileHref?: string; onOpenProfile?: () => void;
 }) {
   const [following, setFollowing] = useState(initiallyFollowing ?? person.following ?? false);
   const [followBusy, setFollowBusy] = useState(false);
@@ -69,15 +70,18 @@ export function ProfilePreview({ person, children, action, onFollow, initiallyFo
   return <span className={`profile-preview-anchor ${className}`.trim()}>
     {children}
     {!disabled && <span className="profile-preview-card">
-      <span className="profile-preview-identity"><Avatar person={person} size={62} /><span><strong>{person.name}</strong>
-        <small>{relationship}</small></span></span>
-      <span className="profile-preview-headline">{person.headline || 'LinkedUp member'}</span>
-      {person.about && <span className="profile-preview-about">{person.about}</span>}
-      {skills.length > 0 && <span className="profile-preview-skills">{skills.slice(0,3).map((skill) => <span key={skill}>{skill}</span>)}</span>}
-      <span className="profile-preview-meta">
-        {person.location && <span className="profile-preview-location"><MapPin size={15} /> {person.location}</span>}
-        <span>{person.connection === 'connected' ? '1st-degree connection' : 'Professional profile'}</span>
-      </span>
+      <Link href={profileHref ?? `/members/${encodeURIComponent(person.id)}`} prefetch={false} onNavigate={onOpenProfile}
+        className="profile-preview-link" aria-label={`View ${person.name}’s profile`}>
+        <span className="profile-preview-identity"><Avatar person={person} size={62} /><span><strong>{person.name}</strong>
+          <small>{relationship}</small></span></span>
+        <span className="profile-preview-headline">{person.headline || 'LinkedUp member'}</span>
+        {person.about && <span className="profile-preview-about">{person.about}</span>}
+        {skills.length > 0 && <span className="profile-preview-skills">{skills.slice(0,3).map((skill) => <span key={skill}>{skill}</span>)}</span>}
+        <span className="profile-preview-meta">
+          {person.location && <span className="profile-preview-location"><MapPin size={15} /> {person.location}</span>}
+          <span>{person.connection === 'connected' ? '1st-degree connection' : 'Professional profile'}</span>
+        </span>
+      </Link>
       {(action || onFollow) && <button type="button" className="profile-preview-follow" aria-pressed={following} disabled={followBusy}
         onClick={async (event) => {
           event.preventDefault(); event.stopPropagation();
@@ -396,6 +400,7 @@ export function FeedPost({ post, dashboard, action, showPerson, showReport, hide
     <header className="post-head">
       <div className="post-author-group">
         <ProfilePreview person={post.author} action={action} initiallyFollowing={post.followingAuthor}
+          profileHref={post.author.id === dashboard.me.id ? '/profile' : undefined}
           disabled={Boolean(post.company)} className="post-profile-preview">
           <button className="post-person" onClick={(event) => {
             const target = event.target;
@@ -748,9 +753,7 @@ function HomeDiscovery() {
   </>;
 }
 
-export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
-  dashboard: Dashboard; go: (view: View) => void; showJob: (job: Job) => void; showPerson: (id: string) => void; action: Action;
-}) {
+export function HomeAside({ dashboard }: { dashboard: Dashboard }) {
   const aside = useRef<HTMLElement>(null);
   useEffect(() => {
     const column = aside.current;
@@ -771,12 +774,15 @@ export function HomeAside({ dashboard, go, showJob, showPerson, action }: {
     <section className="card profile-mini">
       <div className="profile-pattern"><span /><span /><span /></div>
       <div className="profile-mini-body">
-        <div className="avatar-border"><Avatar person={dashboard.me} size={60} /></div>
-        <strong>{dashboard.me.name}</strong>
+        <Link href="/profile" className="avatar-border" aria-label={`Open ${dashboard.me.name}'s profile`}>
+          <Avatar person={dashboard.me} size={60} />
+        </Link>
+        <Link href="/profile" className="profile-mini-name">{dashboard.me.name}</Link>
         <p>{dashboard.me.headline || 'Linkedup Pro member'}</p>
-        <div className="mini-metrics"><button onClick={() => go('network')}><strong>{dashboard.me.connections}</strong><span>Connections</span></button>
-          <button onClick={() => go('profile')}><strong>{verified}</strong><span>Verified projects</span></button></div>
-        <button className="button secondary full" onClick={() => go('profile')}>View profile</button>
+        <div className="mini-metrics">
+          <div><strong>{dashboard.me.connections}</strong><span>Connections</span></div>
+          <div><strong>{verified}</strong><span>Verified projects</span></div>
+        </div>
       </div>
     </section>
     <HomeDiscovery />
@@ -839,6 +845,7 @@ export function Notifications({ dashboard, action, go }: { dashboard: Dashboard;
   const unread = dashboard.notifications.filter((notice) => !notice.seen).length;
   function openNotice(notice: Dashboard['notifications'][number]) {
     if (notice.splitClueMatchId) return void router.push(`/games?game=split-clues&match=${notice.splitClueMatchId}`);
+    if (notice.eventId) return void router.push(`/events/${notice.eventId}`);
     if (notice.postId) return void (router.push(`/feed?post=${notice.postId}`));
     if (notice.threadId) return void (router.push(`/messages?thread=${notice.threadId}`));
     if (notice.jobId) return void (router.push(`/jobs/${notice.jobId}`));
@@ -870,7 +877,10 @@ export function Notifications({ dashboard, action, go }: { dashboard: Dashboard;
         </div>
         : <button className="notification-item" key={notice.id} onClick={(event) => {
           event.currentTarget.closest('details')?.removeAttribute('open'); openNotice(notice);
-        }}><span className={notice.seen ? '' : 'notice-new'} /><div>{notice.message}<small>{ago(notice.createdAt)}</small></div></button>) :
+        }}><span className={notice.seen ? '' : 'notice-new'} /><div>{notice.message}
+          {notice.serviceRequestId && <small className="notification-service-context">Services{notice.serviceRequestTitle && ` · ${notice.serviceRequestTitle}`}</small>}
+          <small>{ago(notice.createdAt)}</small>
+        </div></button>) :
         <p className="empty-notifications">You’re all caught up.</p>}
     </div>
   </details>;
